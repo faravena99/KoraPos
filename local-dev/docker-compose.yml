@@ -1,0 +1,87 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: itdigital-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-pos_platform}
+      POSTGRES_USER: ${POSTGRES_USER:-pos_admin}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-pos_local_secret_2026}
+      TZ: America/Santiago
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+      - ./db-init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-pos_admin} -d ${POSTGRES_DB:-pos_platform}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    networks:
+      - pos_net
+
+  redis:
+    image: redis:7-alpine
+    container_name: itdigital-redis
+    restart: unless-stopped
+    command: redis-server --appendonly yes --requirepass ${REDIS_PASSWORD:-redis_local_secret_2026}
+    ports:
+      - "${REDIS_PORT:-6379}:6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "-a", "${REDIS_PASSWORD:-redis_local_secret_2026}", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    networks:
+      - pos_net
+
+  bff:
+    build:
+      context: ../apps/bff
+      dockerfile: Dockerfile
+      target: development
+    container_name: itdigital-bff
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      NODE_ENV: development
+      PORT: 3001
+      DATABASE_URL: postgresql://${POSTGRES_USER:-pos_admin}:${POSTGRES_PASSWORD:-pos_local_secret_2026}@postgres:5432/${POSTGRES_DB:-pos_platform}?schema=public
+      REDIS_HOST: redis
+      REDIS_PORT: 6379
+      REDIS_PASSWORD: ${REDIS_PASSWORD:-redis_local_secret_2026}
+    ports:
+      - "${BFF_PORT:-3001}:3001"
+    volumes:
+      - ../apps/bff/src:/app/src:delegated
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    networks:
+      - pos_net
+
+  adminer:
+    image: adminer:4
+    container_name: itdigital-adminer
+    restart: unless-stopped
+    profiles: ["tools"]
+    ports:
+      - "8080:8080"
+    depends_on:
+      - postgres
+    networks:
+      - pos_net
+
+volumes:
+  pg_data:
+  redis_data:
+
+networks:
+  pos_net:
+    driver: bridge

@@ -1,0 +1,14 @@
+node_modules/
+dist/
+build/
+.expo/
+web-build/
+.env
+.env.local
+.env.*.local
+!local-dev/.env.example
+!apps/bff/.env.example
+!apps/app/.env.example
+*.log
+.DS_Store
+coverage/
