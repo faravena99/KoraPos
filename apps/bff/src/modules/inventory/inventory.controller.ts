@@ -4,7 +4,7 @@ import { CurrentUser } from '../../shared/infrastructure/security/current-user.d
 import { JwtAuthGuard } from '../../shared/infrastructure/security/jwt.guard';
 import { RequirePermissions } from '../../shared/infrastructure/security/permissions.decorator';
 import { PermissionsGuard } from '../../shared/infrastructure/security/permissions.guard';
-import { RegisterMovementDto, TransferStockDto } from './inventory.dto';
+import { BatchReceiveDto, RegisterMovementDto, TransferStockDto } from './inventory.dto';
 import { InventoryService } from './inventory.service';
 
 @Controller('inventory')
@@ -40,6 +40,12 @@ export class InventoryController {
   @RequirePermissions('inventory:entry:create')
   async registerMovement(@Body() dto: RegisterMovementDto, @CurrentUser() user: AuthenticatedUser) {
     return this.inventoryService.registerMovement(dto, user.sub);
+  }
+
+  @Post('batch-receive')
+  @RequirePermissions('inventory:entry:create')
+  async batchReceive(@Body() dto: BatchReceiveDto, @CurrentUser() user: AuthenticatedUser) {
+    return this.inventoryService.batchReceive(dto, user.sub);
   }
 
   @Post('transfer')

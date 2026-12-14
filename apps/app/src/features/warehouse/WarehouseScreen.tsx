@@ -13,6 +13,7 @@ import {
   AppleText,
 } from '../../shared/ui/AppleComponents';
 import { QrBarcodeScannerModal } from '../scanner/QrBarcodeScannerModal';
+import { GuidedReceivingModal } from './GuidedReceivingModal';
 import {
   CreateProductModal,
   OverviewItem,
@@ -68,6 +69,7 @@ export const WarehouseScreen: React.FC = () => {
 
   // Modals
   const [scannerOpen, setScannerOpen] = useState(false);
+  const [guidedReceivingOpen, setGuidedReceivingOpen] = useState(false);
   const [createModalOpen, setCreateModalOpen] = useState(false);
   const [opModal, setOpModal] = useState<{ product: OverviewItem; mode: StockOpMode } | null>(null);
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
@@ -182,25 +184,41 @@ export const WarehouseScreen: React.FC = () => {
             Bodega e Inventario
           </AppleText>
           <AppleText size={13} muted>
-            Vista multi-ubicación (Bodega Principal ↔ Sala de Ventas) y Kardex de doble partida.
+            Ingresa mercadería en 3 pasos, repón la sala de ventas y revisa tu stock al instante.
           </AppleText>
         </View>
         <View style={{ flexDirection: 'row', gap: 8, flexWrap: 'wrap' }}>
-          <AppleButton label="Escanear QR" icon="qr-code-outline" variant="secondary" onPress={() => setScannerOpen(true)} />
-          <AppleButton label="Nuevo Producto" icon="add-circle-outline" onPress={() => setCreateModalOpen(true)} />
+          <AppleButton
+            label="Ingresar Mercadería"
+            icon="add-circle"
+            variant="success"
+            onPress={() => setGuidedReceivingOpen(true)}
+          />
+          <AppleButton
+            label="Nuevo Producto"
+            icon="pricetag-outline"
+            variant="secondary"
+            onPress={() => setCreateModalOpen(true)}
+          />
+          <AppleButton
+            label="Escanear QR"
+            icon="qr-code-outline"
+            variant="secondary"
+            onPress={() => setScannerOpen(true)}
+          />
         </View>
       </View>
 
       {/* 4 Financial & Operational KPIs */}
       <View style={styles.kpiRow}>
         <AppleStatCard
-          label="Valor Inventario (Costo)"
+          label="Valor Inventario"
           value={formatCLP(summary.totalCostValue)}
           icon="cash-outline"
           tone="success"
         />
         <AppleStatCard
-          label="SKUs Activos"
+          label="Productos Activos"
           value={String(summary.totalSkus)}
           icon="cube-outline"
           tone="accent"
@@ -215,14 +233,14 @@ export const WarehouseScreen: React.FC = () => {
           }}
         >
           <AppleStatCard
-            label={lowStockOnly ? 'Mostrando Críticos' : 'Alertas Stock Bajo'}
+            label={lowStockOnly ? 'Viendo por Agotarse' : 'Por Agotarse'}
             value={String(summary.lowStockCount)}
             icon="warning-outline"
             tone={summary.lowStockCount > 0 ? 'danger' : 'success'}
           />
         </Pressable>
         <AppleStatCard
-          label="Asientos Kardex"
+          label="Movimientos"
           value={String(kardex.length)}
           icon="swap-vertical-outline"
           tone="accent"
@@ -266,8 +284,8 @@ export const WarehouseScreen: React.FC = () => {
               value={tab}
               onChange={(v) => setTab(v as 'inventory' | 'kardex')}
               options={[
-                { label: `Inventario (${items.length})`, value: 'inventory', icon: 'layers-outline' },
-                { label: `Kardex (${kardex.length})`, value: 'kardex', icon: 'list-outline' },
+                { label: `Mi Stock (${items.length})`, value: 'inventory', icon: 'layers-outline' },
+                { label: `Historial (${kardex.length})`, value: 'kardex', icon: 'list-outline' },
               ]}
             />
           </View>
@@ -291,7 +309,7 @@ export const WarehouseScreen: React.FC = () => {
                 color={lowStockOnly ? colors.danger : colors.textSecondary}
               />
               <AppleText size={12} weight="600" color={lowStockOnly ? colors.danger : colors.textPrimary}>
-                Solo Críticos
+                Por Agotarse
               </AppleText>
             </Pressable>
           ) : null}
@@ -453,6 +471,20 @@ export const WarehouseScreen: React.FC = () => {
         warehouses={refs.warehouses}
         onClose={() => setOpModal(null)}
         onSubmit={handleStockOperation}
+      />
+
+      <GuidedReceivingModal
+        visible={guidedReceivingOpen}
+        products={items}
+        warehouses={refs.warehouses}
+        defaultCategoryId={refs.categories[0]?.id}
+        defaultUnitId={refs.units.find((u) => u.code === 'UN')?.id || refs.units[0]?.id}
+        defaultTaxRateId={refs.taxRates[0]?.id}
+        onClose={() => setGuidedReceivingOpen(false)}
+        onCompleted={async () => {
+          setFeedback({ type: 'ok', text: '¡Ingreso de mercadería guardado y stock actualizado!' });
+          await loadData();
+        }}
       />
 
       <CreateProductModal

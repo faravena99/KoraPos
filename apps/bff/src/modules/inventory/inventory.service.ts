@@ -2,7 +2,7 @@ import { BadRequestException, Injectable } from '@nestjs/common';
 import { randomUUID } from 'crypto';
 import { DatabaseService } from '../../shared/infrastructure/database/database.service';
 import { AuditService } from '../audit/audit.service';
-import { RegisterMovementDto, TransferStockDto } from './inventory.dto';
+import { BatchReceiveDto, RegisterMovementDto, TransferStockDto } from './inventory.dto';
 
 @Injectable()
 export class InventoryService {
@@ -195,6 +195,83 @@ export class InventoryService {
     });
 
     return result;
+  }
+
+  async batchReceive(dto: BatchReceiveDto, actorUserId: string) {
+    const batchRefId = randomUUID();
+    const reason = dto.reason?.trim() || 'Ingreso de mercadería';
+
+    // Aggregate duplicate product lines & sort deterministically to prevent deadlocks
+    const grouped = new Map<string, { quantity: number; unitCost?: number }>();
+    for (const item of dto.items) {
+      const prev = grouped.get(item.productId);
+      grouped.set(item.productId, {
+        quantity: Number(((prev?.quantity ?? 0) + item.quantity).toFixed(3)),
+        unitCost: item.unitCost ?? prev?.unitCost,
+      });
+    }
+    const orderedIds = Array.from(grouped.keys()).sort();
+
+    const results = await this.db.withTransaction(async (client) => {
+      const summary: Array<{ productId: string; added: number; balanceAfter: number }> = [];
+
+      for (const productId of orderedIds) {
+        const entry = grouped.get(productId)!;
+        await client.query(
+          `INSERT INTO stock_balances (warehouse_id, product_id, quantity)
+           VALUES ($1, $2, 0)
+           ON CONFLICT (warehouse_id, product_id) DO NOTHING`,
+          [dto.warehouseId, productId],
+        );
+
+        const lockRes = await client.query<{ quantity: string }>(
+          `SELECT quantity::text FROM stock_balances
+           WHERE warehouse_id = $1 AND product_id = $2
+           FOR UPDATE`,
+          [dto.warehouseId, productId],
+        );
+
+        const currentQty = Number(lockRes.rows[0].quantity);
+        const nextQty = Number((currentQty + entry.quantity).toFixed(3));
+
+        await client.query(
+          `UPDATE stock_balances SET quantity = $3 WHERE warehouse_id = $1 AND product_id = $2`,
+          [dto.warehouseId, productId, nextQty],
+        );
+
+        await client.query(
+          `INSERT INTO inventory_movements (
+             warehouse_id, product_id, movement_type, quantity_delta, balance_after,
+             unit_cost, supplier_id, reference_type, reference_id, reason, performed_by
+           ) VALUES ($1,$2,'IN_PURCHASE',$3,$4,$5,$6,'BATCH_RECEIVE',$7,$8,$9)`,
+          [
+            dto.warehouseId,
+            productId,
+            entry.quantity,
+            nextQty,
+            entry.unitCost ?? null,
+            dto.supplierId ?? null,
+            batchRefId,
+            reason,
+            actorUserId,
+          ],
+        );
+
+        summary.push({ productId, added: entry.quantity, balanceAfter: nextQty });
+      }
+
+      return summary;
+    });
+
+    await this.audit.log({
+      actorUserId,
+      action: 'INVENTORY_BATCH_RECEIVE',
+      entityType: 'inventory_batch',
+      entityId: batchRefId,
+      metadata: { warehouseId: dto.warehouseId, itemsCount: results.length, reason },
+    });
+
+    return { batchId: batchRefId, itemsProcessed: results.length, results };
   }
 
   async transferStock(dto: TransferStockDto, actorUserId: string) {

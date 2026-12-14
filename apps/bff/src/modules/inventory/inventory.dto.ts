@@ -1,4 +1,49 @@
-import { IsIn, IsNotEmpty, IsNumber, IsOptional, IsString, IsUUID, Min } from 'class-validator';
+import { Type } from 'class-transformer';
+import {
+  ArrayNotEmpty,
+  IsArray,
+  IsIn,
+  IsNotEmpty,
+  IsNumber,
+  IsOptional,
+  IsString,
+  IsUUID,
+  Min,
+  ValidateNested,
+} from 'class-validator';
+
+export class BatchReceiveItemDto {
+  @IsUUID()
+  productId: string;
+
+  @IsNumber()
+  @Min(0.001)
+  quantity: number;
+
+  @IsNumber()
+  @Min(0)
+  @IsOptional()
+  unitCost?: number;
+}
+
+export class BatchReceiveDto {
+  @IsUUID()
+  warehouseId: string;
+
+  @IsArray()
+  @ArrayNotEmpty()
+  @ValidateNested({ each: true })
+  @Type(() => BatchReceiveItemDto)
+  items: BatchReceiveItemDto[];
+
+  @IsString()
+  @IsOptional()
+  reason?: string;
+
+  @IsUUID()
+  @IsOptional()
+  supplierId?: string;
+}
 
 export class RegisterMovementDto {
   @IsUUID()
