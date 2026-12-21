@@ -2,6 +2,7 @@ import { Type } from 'class-transformer';
 import {
   ArrayNotEmpty,
   IsArray,
+  IsIn,
   IsNotEmpty,
   IsNumber,
   IsOptional,
@@ -25,9 +26,27 @@ export class CloseCashSessionDto {
   @Min(0)
   countedAmount: number;
 
+  @IsNumber()
+  @Min(0)
+  @IsOptional()
+  cardCountedAmount?: number;
+
   @IsString()
   @IsOptional()
   notes?: string;
+}
+
+export class CreateCashDrawerMovementDto {
+  @IsIn(['CASH_IN', 'CASH_OUT', 'EXPENSE'])
+  movementType: 'CASH_IN' | 'CASH_OUT' | 'EXPENSE';
+
+  @IsNumber()
+  @Min(1)
+  amount: number;
+
+  @IsString()
+  @IsNotEmpty()
+  reason: string;
 }
 
 export class SaleItemInputDto {

@@ -1,7 +1,7 @@
 import { Ionicons } from '@expo/vector-icons';
 import React, { useEffect, useState } from 'react';
-import { Image, Pressable, ScrollView, StyleSheet, useWindowDimensions, View } from 'react-native';
-import { bffClient, formatCLP } from '../../shared/api/bffClient';
+import { Image, Platform, Pressable, ScrollView, StyleSheet, useWindowDimensions, View } from 'react-native';
+import { bffClient, BFF_URL, formatCLP } from '../../shared/api/bffClient';
 import { useAppleTheme } from '../../shared/theme/ThemeProvider';
 import {
   AppleBadge,
@@ -102,6 +102,18 @@ export const WarehouseScreen: React.FC = () => {
     loadData();
   }, []);
 
+  // Real-time SSE sync so stock updates immediately when any cashier sells
+  useEffect(() => {
+    if (Platform.OS !== 'web' || typeof EventSource === 'undefined') return;
+    const es = new EventSource(`${BFF_URL}/events/stream`);
+    const refresh = () => loadData(search, lowStockOnly);
+    es.addEventListener('inventory.stock.changed', refresh);
+    return () => {
+      es.removeEventListener('inventory.stock.changed', refresh);
+      es.close();
+    };
+  }, [search, lowStockOnly]);
+
   const handleScanQr = async (code: string) => {
     try {
       const res = await bffClient.request<{ product: { id: string } }>(`/catalog/scan/${encodeURIComponent(code)}`);
@@ -201,12 +213,69 @@ export const WarehouseScreen: React.FC = () => {
             onPress={() => setCreateModalOpen(true)}
           />
           <AppleButton
-            label="Escanear QR"
-            icon="qr-code-outline"
+            label="Lector Barras"
+            icon="barcode-outline"
             variant="secondary"
             onPress={() => setScannerOpen(true)}
           />
         </View>
+      </View>
+
+      {/* Beginner-Friendly 3-Doorway Quick Action Cards ("Puerta de Entrada") */}
+      <View style={styles.doorwayRow}>
+        <Pressable
+          onPress={() => setGuidedReceivingOpen(true)}
+          style={[styles.doorwayCard, { backgroundColor: colors.surface, borderColor: colors.borderSubtle }]}
+        >
+          <View style={[styles.doorwayIcon, { backgroundColor: colors.successSoft }]}>
+            <Ionicons name="cube" size={22} color={colors.success} />
+          </View>
+          <View style={{ flex: 1 }}>
+            <AppleText size={15} weight="700">1. Llegó Mercadería</AppleText>
+            <AppleText size={12} muted>Pistolea lo que llegó por pack o unidad</AppleText>
+          </View>
+          <Ionicons name="chevron-forward" size={18} color={colors.textSecondary} />
+        </Pressable>
+
+        <Pressable
+          onPress={() => {
+            const firstReady = items.find((i) => i.storageQty > 0);
+            if (firstReady) setOpModal({ product: firstReady, mode: 'TRANSFER' });
+          }}
+          style={[styles.doorwayCard, { backgroundColor: colors.surface, borderColor: colors.borderSubtle }]}
+        >
+          <View style={[styles.doorwayIcon, { backgroundColor: colors.accentSoft }]}>
+            <Ionicons name="storefront" size={22} color={colors.accent} />
+          </View>
+          <View style={{ flex: 1 }}>
+            <AppleText size={15} weight="700">2. Pasar a la Sala</AppleText>
+            <AppleText size={12} muted>Lleva productos desde bodega a las góndolas</AppleText>
+          </View>
+          <Ionicons name="chevron-forward" size={18} color={colors.textSecondary} />
+        </Pressable>
+
+        <Pressable
+          onPress={() => {
+            const next = !lowStockOnly;
+            setLowStockOnly(next);
+            setTab('inventory');
+            loadData(search, next);
+          }}
+          style={[styles.doorwayCard, { backgroundColor: colors.surface, borderColor: colors.borderSubtle }]}
+        >
+          <View style={[styles.doorwayIcon, { backgroundColor: colors.warningSoft }]}>
+            <Ionicons name="cart" size={22} color={colors.warning} />
+          </View>
+          <View style={{ flex: 1 }}>
+            <AppleText size={15} weight="700">3. Qué Falta Comprar</AppleText>
+            <AppleText size={12} muted>
+              {summary.lowStockCount > 0
+                ? `${summary.lowStockCount} productos por agotarse`
+                : 'Todo tu stock está saludable'}
+            </AppleText>
+          </View>
+          <Ionicons name="chevron-forward" size={18} color={colors.textSecondary} />
+        </Pressable>
       </View>
 
       {/* 4 Financial & Operational KPIs */}
@@ -276,7 +345,7 @@ export const WarehouseScreen: React.FC = () => {
                 setSearch(txt);
                 loadData(txt, lowStockOnly);
               }}
-              placeholder="Buscar por nombre, SKU o código QR..."
+              placeholder="Buscar por nombre o código de barras..."
             />
           </View>
           <View style={{ flex: 1, minWidth: 240 }}>
@@ -510,6 +579,18 @@ const styles = StyleSheet.create({
     marginBottom: 16,
   },
   kpiRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 12, marginBottom: 16 },
+  doorwayRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 12, marginBottom: 14 },
+  doorwayCard: {
+    flex: 1,
+    minWidth: 250,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    padding: 14,
+    borderRadius: 16,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  doorwayIcon: { width: 42, height: 42, borderRadius: 12, alignItems: 'center', justifyContent: 'center' },
   banner: {
     flexDirection: 'row',
     alignItems: 'center',

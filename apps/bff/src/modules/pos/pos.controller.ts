@@ -4,7 +4,13 @@ import { CurrentUser } from '../../shared/infrastructure/security/current-user.d
 import { JwtAuthGuard } from '../../shared/infrastructure/security/jwt.guard';
 import { RequirePermissions } from '../../shared/infrastructure/security/permissions.decorator';
 import { PermissionsGuard } from '../../shared/infrastructure/security/permissions.guard';
-import { CloseCashSessionDto, CreateSaleDto, OpenCashSessionDto, VoidSaleDto } from './pos.dto';
+import {
+  CloseCashSessionDto,
+  CreateCashDrawerMovementDto,
+  CreateSaleDto,
+  OpenCashSessionDto,
+  VoidSaleDto,
+} from './pos.dto';
 import { PosService } from './pos.service';
 
 @Controller('pos')
@@ -38,6 +44,22 @@ export class PosController {
     @CurrentUser() user: AuthenticatedUser,
   ) {
     return this.posService.closeSession(id, dto, user);
+  }
+
+  @Get('sessions/:id/cash-movements')
+  @RequirePermissions('pos:sale:read')
+  async listCashMovements(@Param('id') id: string) {
+    return { items: await this.posService.listCashDrawerMovements(id) };
+  }
+
+  @Post('sessions/:id/cash-movements')
+  @RequirePermissions('pos:session:open')
+  async addCashMovement(
+    @Param('id') id: string,
+    @Body() dto: CreateCashDrawerMovementDto,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    return this.posService.addCashDrawerMovement(id, dto, user);
   }
 
   @Post('sales')

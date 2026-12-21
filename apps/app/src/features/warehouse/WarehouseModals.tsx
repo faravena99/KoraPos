@@ -269,9 +269,12 @@ export const CreateProductModal: React.FC<{
   useEffect(() => {
     if (visible) {
       if (!categoryId && categories[0]) setCategoryId(categories[0].id);
-      if (!unitId && units[0]) setUnitId(units[0].id);
+      const defaultUn = units.find((u) => u.code === 'UN') || units[0];
+      if (!unitId && defaultUn) setUnitId(defaultUn.id);
     }
   }, [visible, categories, units, categoryId, unitId]);
+
+  const simpleUnits = units.filter((u) => u.code === 'UN' || u.code === 'KG');
 
   const handleSave = async () => {
     if (!sku.trim() || !name.trim() || !basePrice) return;
@@ -322,10 +325,10 @@ export const CreateProductModal: React.FC<{
           <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={{ gap: 12 }}>
             <View style={styles.rowTwo}>
               <View style={{ flex: 1 }}>
-                <AppleInput label="SKU" value={sku} onChangeText={setSku} placeholder="Ej: BEB-010" autoCapitalize="characters" />
+                <AppleInput label="Código Interno (SKU)" value={sku} onChangeText={setSku} placeholder="Ej: BEB-010" autoCapitalize="characters" />
               </View>
               <View style={{ flex: 1.4 }}>
-                <AppleInput label="Código QR / EAN-13" value={primaryCode} onChangeText={setPrimaryCode} placeholder="Auto: QR-SKU" />
+                <AppleInput label="Código de Barras (EAN-13 / Envase)" value={primaryCode} onChangeText={setPrimaryCode} placeholder="Pistolea el envase..." />
               </View>
             </View>
 
@@ -356,13 +359,19 @@ export const CreateProductModal: React.FC<{
               </View>
             ) : null}
 
-            {units.length > 0 ? (
+            {simpleUnits.length > 0 ? (
               <View style={{ gap: 6 }}>
-                <AppleText size={12} weight="600" muted>Unidad de Medida (UN o KG para venta por peso)</AppleText>
+                <AppleText size={12} weight="600" muted>
+                  ¿Cómo se vende en caja? (Ej: Pepsi 3L = Por Unidad; Pan/Fruta = Por Kilo)
+                </AppleText>
                 <AppleSegmentedControl
                   value={unitId}
                   onChange={setUnitId}
-                  options={units.map((u) => ({ label: `${u.name} (${u.code})`, value: u.id }))}
+                  options={simpleUnits.map((u) => ({
+                    label: u.code === 'KG' ? 'Por Kilo (Balanza)' : 'Por Unidad (Botella / Paquete)',
+                    value: u.id,
+                    icon: u.code === 'KG' ? 'scale-outline' : 'cube-outline',
+                  }))}
                 />
               </View>
             ) : null}

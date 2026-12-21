@@ -413,8 +413,8 @@ export const GuidedReceivingModal: React.FC<{
                       />
                     </View>
                     <AppleButton
-                      label="Cámara QR"
-                      icon="qr-code-outline"
+                      label="Lector Barras"
+                      icon="barcode-outline"
                       variant="secondary"
                       onPress={() => setScannerOpen(true)}
                     />
@@ -508,22 +508,72 @@ export const GuidedReceivingModal: React.FC<{
                       ) : null}
 
                       {countMode === 'box' && !activeProduct.allowsDecimal ? (
-                        <View style={styles.rowTwo}>
-                          <View style={{ flex: 1 }}>
-                            <AppleInput
-                              label="¿Cuántas cajas?"
-                              keyboardType="numeric"
-                              value={qtyValue}
-                              onChangeText={setQtyValue}
-                            />
+                        <View style={{ gap: 10 }}>
+                          <View style={{ gap: 6 }}>
+                            <AppleText size={12} weight="600" muted>
+                              Tamaño del Pack / Caja (toca uno o escribe)
+                            </AppleText>
+                            <View style={styles.quickRow}>
+                              {[
+                                { label: 'Pack ×6', size: '6' },
+                                { label: 'Caja ×12', size: '12' },
+                                { label: 'Fardo ×24', size: '24' },
+                              ].map((preset) => {
+                                const active = unitsPerBox === preset.size;
+                                return (
+                                  <Pressable
+                                    key={preset.size}
+                                    onPress={() => setUnitsPerBox(preset.size)}
+                                    style={[
+                                      styles.quickChip,
+                                      { backgroundColor: active ? colors.accent : colors.surface },
+                                    ]}
+                                  >
+                                    <AppleText size={12} weight="700" color={active ? '#FFFFFF' : colors.textPrimary}>
+                                      {preset.label}
+                                    </AppleText>
+                                  </Pressable>
+                                );
+                              })}
+                            </View>
                           </View>
-                          <View style={{ flex: 1 }}>
-                            <AppleInput
-                              label="Unidades por caja"
-                              keyboardType="numeric"
-                              value={unitsPerBox}
-                              onChangeText={setUnitsPerBox}
-                            />
+
+                          <View style={styles.rowTwo}>
+                            <View style={{ flex: 1.2, gap: 5 }}>
+                              <AppleText size={12} weight="600" muted>¿Cuántos packs/cajas?</AppleText>
+                              <View style={styles.stepperRow}>
+                                <Pressable
+                                  onPress={() => setQtyValue(String(Math.max(1, (Number(qtyValue) || 1) - 1)))}
+                                  style={[styles.bigStepBtn, { backgroundColor: colors.surface }]}
+                                >
+                                  <Ionicons name="remove" size={20} color={colors.textPrimary} />
+                                </Pressable>
+                                <View style={{ flex: 1 }}>
+                                  <AppleInput
+                                    keyboardType="numeric"
+                                    value={qtyValue}
+                                    onChangeText={setQtyValue}
+                                    style={{ textAlign: 'center', fontWeight: '700', fontSize: 17 }}
+                                  />
+                                </View>
+                                <Pressable
+                                  onPress={() => setQtyValue(String((Number(qtyValue) || 0) + 1))}
+                                  style={[styles.bigStepBtn, { backgroundColor: colors.surface }]}
+                                >
+                                  <Ionicons name="add" size={20} color={colors.textPrimary} />
+                                </Pressable>
+                              </View>
+                            </View>
+                            <View style={{ flex: 0.8 }}>
+                              <AppleInput label="Un. por pack" keyboardType="numeric" value={unitsPerBox} onChangeText={setUnitsPerBox} />
+                            </View>
+                          </View>
+
+                          <View style={[styles.packPreview, { backgroundColor: colors.successSoft }]}>
+                            <Ionicons name="checkmark-circle-outline" size={16} color={colors.success} />
+                            <AppleText size={13} weight="700" color={colors.success} tabular>
+                              {qtyValue || 0} pack(s) × {unitsPerBox || 0} = +{computedAddQty} unidades
+                            </AppleText>
                           </View>
                         </View>
                       ) : (
@@ -770,6 +820,15 @@ const styles = StyleSheet.create({
   bigStepBtn: { width: 44, height: 44, borderRadius: 12, alignItems: 'center', justifyContent: 'center' },
   quickRow: { flexDirection: 'row', gap: 6 },
   quickChip: { flex: 1, paddingVertical: 8, borderRadius: 9, alignItems: 'center' },
+  packPreview: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    paddingVertical: 9,
+    paddingHorizontal: 12,
+    borderRadius: 10,
+  },
   pickGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
   pickTile: {
     width: '48%',

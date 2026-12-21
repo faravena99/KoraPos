@@ -6,9 +6,11 @@ import { ThrottlerGuard, ThrottlerModule } from '@nestjs/throttler';
 import { AuditModule } from './modules/audit/audit.module';
 import { AuthModule } from './modules/auth/auth.module';
 import { CatalogModule } from './modules/catalog/catalog.module';
+import { EventsModule } from './modules/events/events.module';
 import { InventoryModule } from './modules/inventory/inventory.module';
 import { PosModule } from './modules/pos/pos.module';
 import { RbacModule } from './modules/rbac/rbac.module';
+import { ReportsModule } from './modules/reports/reports.module';
 import { SettingsModule } from './modules/settings/settings.module';
 import { DatabaseModule } from './shared/infrastructure/database/database.module';
 
@@ -29,6 +31,7 @@ class HealthController {
       secret: process.env.JWT_ACCESS_SECRET || 'local_dev_access_secret_key_min_32_chars_itdigital_2026',
     }),
     DatabaseModule,
+    EventsModule,
     AuditModule,
     AuthModule,
     RbacModule,
@@ -36,6 +39,7 @@ class HealthController {
     CatalogModule,
     InventoryModule,
     PosModule,
+    ReportsModule,
   ],
   controllers: [HealthController],
   providers: [{ provide: APP_GUARD, useClass: ThrottlerGuard }],

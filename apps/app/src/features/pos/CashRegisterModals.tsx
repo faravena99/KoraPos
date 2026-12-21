@@ -1,9 +1,16 @@
 import { Ionicons } from '@expo/vector-icons';
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Modal, Pressable, ScrollView, StyleSheet, View } from 'react-native';
-import { formatCLP } from '../../shared/api/bffClient';
+import { bffClient, formatCLP } from '../../shared/api/bffClient';
 import { useAppleTheme } from '../../shared/theme/ThemeProvider';
-import { AppleBadge, AppleButton, AppleCard, AppleInput, AppleText } from '../../shared/ui/AppleComponents';
+import {
+  AppleBadge,
+  AppleButton,
+  AppleCard,
+  AppleInput,
+  AppleSegmentedControl,
+  AppleText,
+} from '../../shared/ui/AppleComponents';
 
 const BILLS = [20000, 10000, 5000, 2000, 1000, 500];
 
@@ -17,6 +24,8 @@ export interface CashSessionDetail {
   cashSalesTotal: number;
   cardSalesTotal: number;
   transferSalesTotal: number;
+  cashInTotal?: number;
+  cashOutTotal?: number;
   expectedCashAmount: number;
   openedAt?: string;
 }
@@ -27,7 +36,11 @@ export interface ZReportSummary {
   salesCount: number;
   salesTotal: number;
   cashSalesTotal: number;
+  cashInTotal?: number;
+  cashOutTotal?: number;
   cardSalesTotal: number;
+  cardCountedAmount?: number;
+  cardDifferenceAmount?: number;
   transferSalesTotal: number;
   expectedAmount: number;
   countedAmount: number;
@@ -53,6 +66,15 @@ export interface SessionHistoryItem {
   notes: string | null;
 }
 
+interface DrawerMovementRow {
+  id: string;
+  movementType: 'CASH_IN' | 'CASH_OUT' | 'EXPENSE';
+  amount: number;
+  reason: string;
+  performedByName: string;
+  createdAt: string;
+}
+
 export const BillCounterWidget: React.FC<{
   onTotalChange: (total: number) => void;
 }> = ({ onTotalChange }) => {
@@ -70,11 +92,11 @@ export const BillCounterWidget: React.FC<{
   };
 
   return (
-    <View style={[styles.billGrid, { backgroundColor: colors.surfaceSecondary, borderColor: colors.border }]}>
+    <View style={[styles.billGrid, { backgroundColor: colors.surfaceSecondary }]}>
       {BILLS.map((bill) => {
         const qty = counts[bill] || 0;
         return (
-          <View key={bill} style={[styles.billRow, { borderBottomColor: colors.border }]}>
+          <View key={bill} style={[styles.billRow, { borderBottomColor: colors.borderSubtle }]}>
             <AppleText size={13} weight="600" tabular style={{ width: 76 }}>
               {formatCLP(bill)}
             </AppleText>
@@ -105,14 +127,170 @@ export const BillCounterWidget: React.FC<{
   );
 };
 
+export const CashDrawerMovementModal: React.FC<{
+  visible: boolean;
+  sessionId: string | null;
+  onClose: () => void;
+  onChanged: () => Promise<void>;
+}> = ({ visible, sessionId, onClose, onChanged }) => {
+  const { colors } = useAppleTheme();
+  const [movementType, setMovementType] = useState<'CASH_OUT' | 'EXPENSE' | 'CASH_IN'>('CASH_OUT');
+  const [amount, setAmount] = useState('');
+  const [reason, setReason] = useState('Retiro de seguridad');
+  const [items, setItems] = useState<DrawerMovementRow[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const loadMovements = async () => {
+    if (!sessionId) return;
+    try {
+      const res = await bffClient.request<{ items: DrawerMovementRow[] }>(
+        `/pos/sessions/${sessionId}/cash-movements`,
+      );
+      setItems(res.items);
+    } catch {
+      // ignore
+    }
+  };
+
+  useEffect(() => {
+    if (visible && sessionId) {
+      setError(null);
+      loadMovements();
+    }
+  }, [visible, sessionId]);
+
+  const handleSave = async () => {
+    if (!sessionId || !amount || Number(amount) <= 0 || !reason.trim()) return;
+    setLoading(true);
+    setError(null);
+    try {
+      await bffClient.request(`/pos/sessions/${sessionId}/cash-movements`, {
+        method: 'POST',
+        body: { movementType, amount: Number(amount), reason: reason.trim() },
+      });
+      setAmount('');
+      await loadMovements();
+      await onChanged();
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  return (
+    <Modal visible={visible} transparent animationType="fade" onRequestClose={onClose}>
+      <View style={styles.backdrop}>
+        <AppleCard style={[styles.modalCard, { maxWidth: 520 }]}>
+          <View style={styles.rowBetween}>
+            <View>
+              <AppleText size={19} weight="700">
+                Movimientos de Gaveta
+              </AppleText>
+              <AppleText size={12} muted>
+                Registra retiros, pagos en efectivo o sencillo para que el arqueo cuadre exacto.
+              </AppleText>
+            </View>
+            <Pressable onPress={onClose}>
+              <Ionicons name="close-circle" size={24} color={colors.textSecondary} />
+            </Pressable>
+          </View>
+
+          <AppleSegmentedControl
+            value={movementType}
+            onChange={(v) => {
+              const next = v as 'CASH_OUT' | 'EXPENSE' | 'CASH_IN';
+              setMovementType(next);
+              setReason(
+                next === 'CASH_OUT'
+                  ? 'Retiro de seguridad'
+                  : next === 'EXPENSE'
+                    ? 'Pago proveedor en efectivo'
+                    : 'Ingreso de sencillo a gaveta',
+              );
+            }}
+            options={[
+              { label: 'Retiro (-)', value: 'CASH_OUT' },
+              { label: 'Gasto (-)', value: 'EXPENSE' },
+              { label: 'Sencillo (+)', value: 'CASH_IN' },
+            ]}
+          />
+
+          <View style={{ flexDirection: 'row', gap: 10 }}>
+            <View style={{ flex: 1 }}>
+              <AppleInput
+                label="Monto (CLP)"
+                icon="cash-outline"
+                keyboardType="numeric"
+                value={amount}
+                onChangeText={setAmount}
+                placeholder="20000"
+              />
+            </View>
+            <View style={{ flex: 1.5 }}>
+              <AppleInput
+                label="Motivo"
+                icon="document-text-outline"
+                value={reason}
+                onChangeText={setReason}
+              />
+            </View>
+          </View>
+
+          {error ? (
+            <AppleText size={12} weight="600" color={colors.danger}>
+              {error}
+            </AppleText>
+          ) : null}
+
+          <AppleButton
+            label={movementType === 'CASH_IN' ? 'Registrar Ingreso (+)' : 'Registrar Salida (-)'}
+            icon="checkmark-circle-outline"
+            variant={movementType === 'CASH_IN' ? 'success' : 'primary'}
+            loading={loading}
+            disabled={!amount || Number(amount) <= 0}
+            onPress={handleSave}
+          />
+
+          {items.length > 0 ? (
+            <View style={{ gap: 6, marginTop: 4 }}>
+              <AppleText size={11} weight="700" muted>
+                MOVIMIENTOS DEL TURNO ({items.length})
+              </AppleText>
+              <ScrollView style={{ maxHeight: 160 }} showsVerticalScrollIndicator={false}>
+                {items.map((m) => (
+                  <View key={m.id} style={[styles.historyRow, { borderBottomColor: colors.borderSubtle }]}>
+                    <View style={{ flex: 1 }}>
+                      <AppleText size={13} weight="600">{m.reason}</AppleText>
+                      <AppleText size={11} muted>
+                        {m.performedByName} · {new Date(m.createdAt).toLocaleTimeString('es-CL')}
+                      </AppleText>
+                    </View>
+                    <AppleBadge
+                      label={`${m.movementType === 'CASH_IN' ? '+' : '-'}${formatCLP(m.amount)}`}
+                      tone={m.movementType === 'CASH_IN' ? 'success' : 'warning'}
+                    />
+                  </View>
+                ))}
+              </ScrollView>
+            </View>
+          ) : null}
+        </AppleCard>
+      </View>
+    </Modal>
+  );
+};
+
 export const CloseShiftModal: React.FC<{
   visible: boolean;
   session: CashSessionDetail | null;
   onClose: () => void;
-  onConfirmClose: (countedAmount: number, notes: string) => Promise<void>;
+  onConfirmClose: (countedAmount: number, cardCountedAmount: number | undefined, notes: string) => Promise<void>;
 }> = ({ visible, session, onClose, onConfirmClose }) => {
   const { colors } = useAppleTheme();
   const [countedText, setCountedText] = useState('');
+  const [cardCountedText, setCardCountedText] = useState('');
   const [notes, setNotes] = useState('');
   const [showBillCounter, setShowBillCounter] = useState(false);
   const [submitting, setSubmitting] = useState(false);
@@ -121,10 +299,14 @@ export const CloseShiftModal: React.FC<{
   const countedNum = countedText === '' ? expected : Number(countedText || 0);
   const diff = useMemo(() => countedNum - expected, [countedNum, expected]);
 
+  const cardExpected = session?.cardSalesTotal ?? 0;
+  const cardCountedNum = cardCountedText === '' ? cardExpected : Number(cardCountedText || 0);
+  const cardDiff = useMemo(() => cardCountedNum - cardExpected, [cardCountedNum, cardExpected]);
+
   const diffTone = diff === 0 ? 'success' : diff > 0 ? 'accent' : 'danger';
   const diffLabel =
     diff === 0
-      ? 'Caja cuadrada ($0)'
+      ? 'Efectivo cuadrado ($0)'
       : diff > 0
         ? `Sobrante: +${formatCLP(diff)}`
         : `Faltante: -${formatCLP(Math.abs(diff))}`;
@@ -132,8 +314,13 @@ export const CloseShiftModal: React.FC<{
   const handleConfirm = async () => {
     setSubmitting(true);
     try {
-      await onConfirmClose(countedNum, notes);
+      await onConfirmClose(
+        countedNum,
+        cardCountedText !== '' ? Number(cardCountedText) : undefined,
+        notes,
+      );
       setCountedText('');
+      setCardCountedText('');
       setNotes('');
       setShowBillCounter(false);
     } finally {
@@ -149,7 +336,7 @@ export const CloseShiftModal: React.FC<{
             <View style={styles.rowBetween}>
               <View>
                 <AppleText size={20} weight="700">
-                  Cierre y Arqueo de Caja
+                  Cierre y Cuadratura de Caja
                 </AppleText>
                 <AppleText size={13} muted>
                   {session?.cashRegisterName} · {session?.salesCount ?? 0} ventas en el turno
@@ -160,47 +347,41 @@ export const CloseShiftModal: React.FC<{
               </Pressable>
             </View>
 
-            <View style={[styles.summaryBox, { backgroundColor: colors.surfaceSecondary }]}>
+            <View style={[styles.summaryBox, { backgroundColor: colors.bg }]}>
               <View style={styles.rowBetween}>
-                <AppleText size={13} muted>
-                  Fondo Inicial
-                </AppleText>
-                <AppleText size={13} weight="600" tabular>
-                  {formatCLP(session?.openingAmount ?? 0)}
-                </AppleText>
+                <AppleText size={13} muted>Fondo Inicial</AppleText>
+                <AppleText size={13} weight="600" tabular>{formatCLP(session?.openingAmount ?? 0)}</AppleText>
               </View>
               <View style={styles.rowBetween}>
-                <AppleText size={13} muted>
-                  Ventas en Efectivo
-                </AppleText>
-                <AppleText size={13} weight="600" tabular>
-                  +{formatCLP(session?.cashSalesTotal ?? 0)}
-                </AppleText>
+                <AppleText size={13} muted>Ventas en Efectivo</AppleText>
+                <AppleText size={13} weight="600" tabular>+{formatCLP(session?.cashSalesTotal ?? 0)}</AppleText>
               </View>
+              {(session?.cashInTotal ?? 0) > 0 ? (
+                <View style={styles.rowBetween}>
+                  <AppleText size={13} muted>Aportes / Sencillo</AppleText>
+                  <AppleText size={13} weight="600" color={colors.success} tabular>
+                    +{formatCLP(session?.cashInTotal ?? 0)}
+                  </AppleText>
+                </View>
+              ) : null}
+              {(session?.cashOutTotal ?? 0) > 0 ? (
+                <View style={styles.rowBetween}>
+                  <AppleText size={13} muted>Retiros / Gastos Gaveta</AppleText>
+                  <AppleText size={13} weight="600" color={colors.warning} tabular>
+                    -{formatCLP(session?.cashOutTotal ?? 0)}
+                  </AppleText>
+                </View>
+              ) : null}
+              <View style={[styles.divider, { backgroundColor: colors.borderSubtle }]} />
               <View style={styles.rowBetween}>
-                <AppleText size={13} muted>
-                  Tarjetas / Transferencias (ref.)
-                </AppleText>
-                <AppleText size={13} muted tabular>
-                  {formatCLP((session?.cardSalesTotal ?? 0) + (session?.transferSalesTotal ?? 0))}
-                </AppleText>
-              </View>
-              <View style={[styles.divider, { backgroundColor: colors.border }]} />
-              <View style={styles.rowBetween}>
-                <AppleText size={15} weight="700">
-                  Efectivo Esperado en Caja
-                </AppleText>
-                <AppleText size={18} weight="700" color={colors.accent} tabular>
-                  {formatCLP(expected)}
-                </AppleText>
+                <AppleText size={15} weight="700">Efectivo Esperado en Gaveta</AppleText>
+                <AppleText size={18} weight="700" color={colors.accent} tabular>{formatCLP(expected)}</AppleText>
               </View>
             </View>
 
             <View style={{ gap: 8 }}>
               <View style={styles.rowBetween}>
-                <AppleText size={12} weight="600" muted>
-                  Efectivo Contado Físicamente (CLP)
-                </AppleText>
+                <AppleText size={12} weight="600" muted>Efectivo Contado Físicamente (CLP)</AppleText>
                 <Pressable onPress={() => setShowBillCounter((v) => !v)}>
                   <AppleText size={12} weight="600" color={colors.accent}>
                     {showBillCounter ? 'Ocultar billetes' : 'Contar por billetes'}
@@ -220,10 +401,29 @@ export const CloseShiftModal: React.FC<{
             </View>
 
             <View style={styles.rowBetween}>
-              <AppleText size={13} weight="600" muted>
-                Estado de Cuadratura
-              </AppleText>
+              <AppleText size={13} weight="600" muted>Cuadratura Efectivo</AppleText>
               <AppleBadge label={diffLabel} tone={diffTone} />
+            </View>
+
+            {/* Card Batch Reconciliation */}
+            <View style={[styles.summaryBox, { backgroundColor: colors.bg }]}>
+              <View style={styles.rowBetween}>
+                <AppleText size={13} weight="600">Cierre de Lote Tarjetas (POS Bancario)</AppleText>
+                <AppleBadge
+                  label={cardDiff === 0 ? 'Cuadrado' : `Dif: ${formatCLP(cardDiff)}`}
+                  tone={cardDiff === 0 ? 'success' : 'warning'}
+                />
+              </View>
+              <AppleText size={12} muted tabular>
+                Registrado en Kora POS: {formatCLP(cardExpected)} · Transferencias: {formatCLP(session?.transferSalesTotal ?? 0)}
+              </AppleText>
+              <AppleInput
+                icon="card-outline"
+                keyboardType="numeric"
+                value={cardCountedText}
+                onChangeText={setCardCountedText}
+                placeholder={`Total cierre máquina tarjetas (${cardExpected})`}
+              />
             </View>
 
             <AppleInput
@@ -231,7 +431,7 @@ export const CloseShiftModal: React.FC<{
               icon="document-text-outline"
               value={notes}
               onChangeText={setNotes}
-              placeholder="Ej: Sin novedades, retiro de sencillo..."
+              placeholder="Ej: Sin novedades, cierre de lote conforme..."
             />
 
             <View style={styles.rowBetween}>
@@ -276,13 +476,13 @@ export const ZReportModal: React.FC<{
               label={
                 report.differenceAmount === 0
                   ? 'Arqueo Cuadrado ($0)'
-                  : `Diferencia: ${formatCLP(report.differenceAmount)}`
+                  : `Diferencia Efectivo: ${formatCLP(report.differenceAmount)}`
               }
               tone={diffTone}
             />
           </View>
 
-          <View style={[styles.summaryBox, { backgroundColor: colors.surfaceSecondary }]}>
+          <View style={[styles.summaryBox, { backgroundColor: colors.bg }]}>
             <View style={styles.rowBetween}>
               <AppleText size={13} muted>Ventas Realizadas</AppleText>
               <AppleText size={13} weight="600" tabular>{report.salesCount}</AppleText>
@@ -291,9 +491,9 @@ export const ZReportModal: React.FC<{
               <AppleText size={13} muted>Total Vendido</AppleText>
               <AppleText size={14} weight="700" tabular>{formatCLP(report.salesTotal)}</AppleText>
             </View>
-            <View style={[styles.divider, { backgroundColor: colors.border }]} />
+            <View style={[styles.divider, { backgroundColor: colors.borderSubtle }]} />
             <View style={styles.rowBetween}>
-              <AppleText size={13} muted>Efectivo (Fondo + Ventas)</AppleText>
+              <AppleText size={13} muted>Efectivo Esperado</AppleText>
               <AppleText size={13} weight="600" tabular>{formatCLP(report.expectedAmount)}</AppleText>
             </View>
             <View style={styles.rowBetween}>
@@ -301,8 +501,10 @@ export const ZReportModal: React.FC<{
               <AppleText size={13} weight="700" tabular>{formatCLP(report.countedAmount)}</AppleText>
             </View>
             <View style={styles.rowBetween}>
-              <AppleText size={13} muted>Tarjetas</AppleText>
-              <AppleText size={13} muted tabular>{formatCLP(report.cardSalesTotal)}</AppleText>
+              <AppleText size={13} muted>Tarjetas (POS vs Lote)</AppleText>
+              <AppleText size={13} muted tabular>
+                {formatCLP(report.cardSalesTotal)} / {formatCLP(report.cardCountedAmount ?? report.cardSalesTotal)}
+              </AppleText>
             </View>
             <View style={styles.rowBetween}>
               <AppleText size={13} muted>Transferencias</AppleText>
@@ -348,12 +550,10 @@ export const ShiftHistoryModal: React.FC<{
               </AppleText>
             ) : (
               items.map((item) => (
-                <View key={item.id} style={[styles.historyRow, { borderBottomColor: colors.border }]}>
+                <View key={item.id} style={[styles.historyRow, { borderBottomColor: colors.borderSubtle }]}>
                   <View style={{ flex: 1, gap: 3 }}>
                     <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-                      <AppleText size={14} weight="700">
-                        {item.cashRegisterName}
-                      </AppleText>
+                      <AppleText size={14} weight="700">{item.cashRegisterName}</AppleText>
                       <AppleBadge
                         label={item.status === 'OPEN' ? 'ABIERTA' : 'CERRADA'}
                         tone={item.status === 'OPEN' ? 'success' : 'neutral'}
@@ -372,11 +572,7 @@ export const ShiftHistoryModal: React.FC<{
                         Contado: {formatCLP(item.countedAmount ?? 0)}
                       </AppleText>
                       <AppleBadge
-                        label={
-                          item.differenceAmount === 0
-                            ? 'Cuadrada'
-                            : `Dif: ${formatCLP(item.differenceAmount)}`
-                        }
+                        label={item.differenceAmount === 0 ? 'Cuadrada' : `Dif: ${formatCLP(item.differenceAmount)}`}
                         tone={
                           item.differenceAmount === 0
                             ? 'success'
@@ -400,17 +596,17 @@ export const ShiftHistoryModal: React.FC<{
 const styles = StyleSheet.create({
   backdrop: {
     flex: 1,
-    backgroundColor: 'rgba(0,0,0,0.52)',
+    backgroundColor: 'rgba(10,10,14,0.52)',
     justifyContent: 'center',
     alignItems: 'center',
     padding: 18,
   },
-  modalCard: { width: '100%', maxWidth: 500, gap: 14, padding: 22, maxHeight: '90%' },
+  modalCard: { width: '100%', maxWidth: 500, gap: 14, padding: 22, maxHeight: '90%', borderRadius: 22 },
   rowBetween: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 10 },
   summaryBox: { borderRadius: 13, padding: 14, gap: 7 },
   divider: { height: StyleSheet.hairlineWidth, marginVertical: 4 },
   circleIcon: { width: 50, height: 50, borderRadius: 15, alignItems: 'center', justifyContent: 'center' },
-  billGrid: { borderRadius: 12, borderWidth: 1, paddingHorizontal: 12, paddingVertical: 6 },
+  billGrid: { borderRadius: 12, paddingHorizontal: 12, paddingVertical: 6 },
   billRow: {
     flexDirection: 'row',
     alignItems: 'center',

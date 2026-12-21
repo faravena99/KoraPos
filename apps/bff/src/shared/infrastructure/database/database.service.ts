@@ -36,11 +36,6 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
   }
 
   private async ensureSchemaAndSeeds(): Promise<void> {
-    const check = await this.pool.query<{ exists: boolean }>(
-      `SELECT to_regclass('public.branches') IS NOT NULL AS exists`,
-    );
-    if (check.rows[0]?.exists) return;
-
     const candidates = [
       path.resolve(process.cwd(), 'db-init'),
       path.resolve(process.cwd(), '../../local-dev/db-init'),
@@ -51,17 +46,42 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
       return;
     }
 
+    await this.pool.query(`
+      CREATE TABLE IF NOT EXISTS schema_migrations (
+        filename VARCHAR(120) PRIMARY KEY,
+        applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      )
+    `);
+
+    const appliedRes = await this.pool.query<{ filename: string }>(`SELECT filename FROM schema_migrations`);
+    const appliedSet = new Set(appliedRes.rows.map((r) => r.filename));
+
+    const hasBranches = await this.pool.query<{ exists: boolean }>(
+      `SELECT to_regclass('public.branches') IS NOT NULL AS exists`,
+    );
+    if (hasBranches.rows[0]?.exists && appliedSet.size === 0) {
+      for (const legacy of ['01_schema.sql', '02_seed.sql', '03_more_products.sql']) {
+        await this.pool.query(
+          `INSERT INTO schema_migrations (filename) VALUES ($1) ON CONFLICT DO NOTHING`,
+          [legacy],
+        );
+        appliedSet.add(legacy);
+      }
+    }
+
     const sqlFiles = fs
       .readdirSync(dir)
       .filter((f) => f.endsWith('.sql'))
       .sort();
 
     for (const file of sqlFiles) {
-      this.logger.log(`Applying SQL bootstrap file: ${file}`);
+      if (appliedSet.has(file)) continue;
+      this.logger.log(`Applying SQL migration: ${file}`);
       const sql = fs.readFileSync(path.join(dir, file), 'utf8');
       await this.pool.query(sql);
+      await this.pool.query(`INSERT INTO schema_migrations (filename) VALUES ($1) ON CONFLICT DO NOTHING`, [file]);
     }
-    this.logger.log('3NF PostgreSQL schema & initial seeds applied successfully.');
+    this.logger.log('PostgreSQL schema migrations are up to date.');
   }
 
   async onModuleDestroy(): Promise<void> {

@@ -10,7 +10,15 @@ import { DatabaseService } from '../../shared/infrastructure/database/database.s
 import { AuthenticatedUser } from '../../shared/infrastructure/security/auth-types';
 import { AuditService } from '../audit/audit.service';
 import { AuthUseCases } from '../auth/application/auth.use-cases';
-import { CloseCashSessionDto, CreateSaleDto, OpenCashSessionDto, VoidSaleDto } from './pos.dto';
+import { OutboxRelayService } from '../events/application/outbox-relay.service';
+import { EVENT_TOPICS } from '../events/domain/event-bus.port';
+import {
+  CloseCashSessionDto,
+  CreateCashDrawerMovementDto,
+  CreateSaleDto,
+  OpenCashSessionDto,
+  VoidSaleDto,
+} from './pos.dto';
 
 @Injectable()
 export class PosService {
@@ -18,6 +26,7 @@ export class PosService {
     private readonly db: DatabaseService,
     private readonly audit: AuditService,
     private readonly authUseCases: AuthUseCases,
+    private readonly outbox: OutboxRelayService,
   ) {}
 
   async getCurrentSession(userId: string) {
@@ -48,7 +57,15 @@ export class PosService {
                 JOIN sales s ON s.id = sp.sale_id
                 JOIN payment_methods pm ON pm.id = sp.payment_method_id
                 WHERE s.cash_session_id = cs.id AND s.status = 'COMPLETED' AND pm.code = 'TRANSFER'
-              ), 0)::float AS "transferSalesTotal"
+              ), 0)::float AS "transferSalesTotal",
+              COALESCE((
+                SELECT SUM(m.amount) FROM cash_drawer_movements m
+                WHERE m.cash_session_id = cs.id AND m.movement_type = 'CASH_IN'
+              ), 0)::float AS "cashInTotal",
+              COALESCE((
+                SELECT SUM(m.amount) FROM cash_drawer_movements m
+                WHERE m.cash_session_id = cs.id AND m.movement_type IN ('CASH_OUT', 'EXPENSE')
+              ), 0)::float AS "cashOutTotal"
        FROM cash_sessions cs
        JOIN cash_registers cr ON cr.id = cs.cash_register_id
        JOIN users u ON u.id = cs.opened_by
@@ -63,8 +80,60 @@ export class PosService {
       ...row,
       expectedCashAmount: Money.fromAmount(Number(row.openingAmount))
         .add(Money.fromAmount(Number(row.cashSalesTotal)))
+        .add(Money.fromAmount(Number(row.cashInTotal || 0)))
+        .subtract(Money.fromAmount(Number(row.cashOutTotal || 0)))
         .toNumber(),
     };
+  }
+
+  async addCashDrawerMovement(
+    sessionId: string,
+    dto: CreateCashDrawerMovementDto,
+    actor: AuthenticatedUser,
+  ) {
+    const ses = await this.db.query<{ status: string }>(
+      `SELECT status FROM cash_sessions WHERE id = $1`,
+      [sessionId],
+    );
+    if (!ses.rows[0] || ses.rows[0].status !== 'OPEN') {
+      throw new BadRequestException('La caja debe estar abierta para registrar retiros o aportes');
+    }
+
+    const res = await this.db.query<{ id: string; created_at: Date }>(
+      `INSERT INTO cash_drawer_movements (cash_session_id, movement_type, amount, reason, performed_by)
+       VALUES ($1, $2, $3, $4, $5)
+       RETURNING id, created_at`,
+      [sessionId, dto.movementType, dto.amount, dto.reason.trim(), actor.sub],
+    );
+
+    await this.audit.log({
+      actorUserId: actor.sub,
+      action: `POS_DRAWER_${dto.movementType}`,
+      entityType: 'cash_drawer_movement',
+      entityId: res.rows[0].id,
+      metadata: { sessionId, amount: dto.amount, reason: dto.reason },
+    });
+
+    return {
+      id: res.rows[0].id,
+      movementType: dto.movementType,
+      amount: dto.amount,
+      reason: dto.reason.trim(),
+      createdAt: res.rows[0].created_at,
+    };
+  }
+
+  async listCashDrawerMovements(sessionId: string) {
+    const res = await this.db.query(
+      `SELECT m.id, m.movement_type AS "movementType", m.amount::float AS amount,
+              m.reason, m.created_at AS "createdAt", u.full_name AS "performedByName"
+       FROM cash_drawer_movements m
+       JOIN users u ON u.id = m.performed_by
+       WHERE m.cash_session_id = $1
+       ORDER BY m.created_at DESC`,
+      [sessionId],
+    );
+    return res.rows;
   }
 
   async listSessionsHistory(limit = 20) {
@@ -130,6 +199,8 @@ export class PosService {
         cash_total: string;
         card_total: string;
         transfer_total: string;
+        cash_in_total: string;
+        cash_out_total: string;
       }>(
         `SELECT
            COALESCE((SELECT COUNT(*) FROM sales s WHERE s.cash_session_id = $1 AND s.status = 'COMPLETED'), 0)::text AS sales_count,
@@ -151,32 +222,62 @@ export class PosService {
              JOIN sales s ON s.id = sp.sale_id
              JOIN payment_methods pm ON pm.id = sp.payment_method_id
              WHERE s.cash_session_id = $1 AND s.status = 'COMPLETED' AND pm.code = 'TRANSFER'
-           ), 0)::text AS transfer_total`,
+           ), 0)::text AS transfer_total,
+           COALESCE((
+             SELECT SUM(m.amount) FROM cash_drawer_movements m
+             WHERE m.cash_session_id = $1 AND m.movement_type = 'CASH_IN'
+           ), 0)::text AS cash_in_total,
+           COALESCE((
+             SELECT SUM(m.amount) FROM cash_drawer_movements m
+             WHERE m.cash_session_id = $1 AND m.movement_type IN ('CASH_OUT', 'EXPENSE')
+           ), 0)::text AS cash_out_total`,
         [sessionId],
       );
 
       const t = totalsRes.rows[0];
-      const expected = Money.fromAmount(Number(ses.opening_amount)).add(
-        Money.fromAmount(Number(t.cash_total)),
-      );
+      const expected = Money.fromAmount(Number(ses.opening_amount))
+        .add(Money.fromAmount(Number(t.cash_total)))
+        .add(Money.fromAmount(Number(t.cash_in_total)))
+        .subtract(Money.fromAmount(Number(t.cash_out_total)));
       const counted = Money.fromAmount(dto.countedAmount);
       const diff = counted.subtract(expected);
+
+      const cardExpected = Money.fromAmount(Number(t.card_total));
+      const cardCounted =
+        dto.cardCountedAmount !== undefined ? Money.fromAmount(dto.cardCountedAmount) : cardExpected;
+      const cardDiff = cardCounted.subtract(cardExpected);
 
       await client.query(
         `UPDATE cash_sessions
          SET status = 'CLOSED', closed_by = $2, expected_amount = $3,
-             counted_amount = $4, difference_amount = $5, notes = $6, closed_at = NOW()
+             counted_amount = $4, difference_amount = $5,
+             card_expected_amount = $6, card_counted_amount = $7, card_difference_amount = $8,
+             notes = $9, closed_at = NOW(), version = version + 1
          WHERE id = $1`,
-        [sessionId, actor.sub, expected.toNumber(), counted.toNumber(), diff.toNumber(), dto.notes ?? null],
+        [
+          sessionId,
+          actor.sub,
+          expected.toNumber(),
+          counted.toNumber(),
+          diff.toNumber(),
+          cardExpected.toNumber(),
+          cardCounted.toNumber(),
+          cardDiff.toNumber(),
+          dto.notes ?? null,
+        ],
       );
 
-      return {
+      const report = {
         sessionId,
         openingAmount: Number(ses.opening_amount),
         salesCount: Number(t.sales_count),
         salesTotal: Number(t.sales_total),
         cashSalesTotal: Number(t.cash_total),
+        cashInTotal: Number(t.cash_in_total),
+        cashOutTotal: Number(t.cash_out_total),
         cardSalesTotal: Number(t.card_total),
+        cardCountedAmount: cardCounted.toNumber(),
+        cardDifferenceAmount: cardDiff.toNumber(),
         transferSalesTotal: Number(t.transfer_total),
         expectedAmount: expected.toNumber(),
         countedAmount: counted.toNumber(),
@@ -184,6 +285,15 @@ export class PosService {
         notes: dto.notes ?? null,
         closedAt: new Date().toISOString(),
       };
+
+      await this.outbox.enqueueInTransaction(client, {
+        topic: EVENT_TOPICS.CASH_SESSION_CLOSED,
+        eventType: 'CashSessionClosed',
+        aggregateId: sessionId,
+        payload: report,
+      });
+
+      return report;
     });
 
     await this.audit.log({
@@ -451,6 +561,31 @@ export class PosService {
         );
       }
 
+      // Publish Transactional Outbox events in the exact same ACID transaction
+      await this.outbox.enqueueInTransaction(client, {
+        topic: EVENT_TOPICS.SALE_COMPLETED,
+        eventType: 'SaleCompleted',
+        aggregateId: saleId,
+        payload: {
+          saleId,
+          receiptNumber,
+          totalAmount: payload.totalAmount,
+          cashierId: actor.sub,
+          itemsCount: computedItems.length,
+        },
+      });
+
+      await this.outbox.enqueueInTransaction(client, {
+        topic: EVENT_TOPICS.STOCK_CHANGED,
+        eventType: 'StockDeductedBySale',
+        aggregateId: saleId,
+        payload: {
+          warehouseId: session.warehouse_id,
+          source: 'SALE',
+          productIds: Array.from(qtyByProduct.keys()),
+        },
+      });
+
       return payload;
     });
 
@@ -549,6 +684,20 @@ export class PosService {
           ],
         );
       }
+
+      await this.outbox.enqueueInTransaction(client, {
+        topic: EVENT_TOPICS.SALE_VOIDED,
+        eventType: 'SaleVoided',
+        aggregateId: saleId,
+        payload: { saleId, receiptNumber: sale.receipt_number, reason: dto.reason.trim() },
+      });
+
+      await this.outbox.enqueueInTransaction(client, {
+        topic: EVENT_TOPICS.STOCK_CHANGED,
+        eventType: 'StockRestoredByVoid',
+        aggregateId: saleId,
+        payload: { warehouseId: sale.warehouse_id, source: 'SALE_VOID' },
+      });
 
       return { id: saleId, receiptNumber: sale.receipt_number, status: 'VOIDED' };
     });

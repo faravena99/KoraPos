@@ -5,6 +5,7 @@ import { Platform, Pressable, SafeAreaView, StyleSheet, useWindowDimensions, Vie
 import { AuthProvider, useAuth } from './src/features/auth/AuthContext';
 import { LoginScreen } from './src/features/auth/LoginScreen';
 import { PosScreen } from './src/features/pos/PosScreen';
+import { ReportsScreen } from './src/features/reports/ReportsScreen';
 import { SettingsScreen } from './src/features/settings/SettingsScreen';
 import { WarehouseScreen } from './src/features/warehouse/WarehouseScreen';
 import { bffClient } from './src/shared/api/bffClient';
@@ -12,7 +13,7 @@ import { ThemeProvider, useAppleTheme } from './src/shared/theme/ThemeProvider';
 import { BRAND_NAME } from './src/shared/theme/tokens';
 import { AppleText, IconName } from './src/shared/ui/AppleComponents';
 
-type NavTab = 'pos' | 'warehouse' | 'settings';
+type NavTab = 'pos' | 'warehouse' | 'reports' | 'settings';
 
 const AppShell: React.FC = () => {
   const { user, logout, hasPermission } = useAuth();
@@ -44,6 +45,9 @@ const AppShell: React.FC = () => {
     }
     if (hasPermission('inventory:read')) {
       tabs.push({ key: 'warehouse', label: 'Bodega', icon: 'cube-outline' });
+    }
+    if (hasPermission('audit:read') || hasPermission('pos:sale:void')) {
+      tabs.push({ key: 'reports', label: 'Reportes', icon: 'bar-chart-outline' });
     }
     tabs.push({ key: 'settings', label: 'Ajustes', icon: 'settings-outline' });
     return tabs;
@@ -178,6 +182,7 @@ const AppShell: React.FC = () => {
       <View style={{ flex: 1 }}>
         {effectiveTab === 'pos' ? <PosScreen /> : null}
         {effectiveTab === 'warehouse' ? <WarehouseScreen /> : null}
+        {effectiveTab === 'reports' ? <ReportsScreen /> : null}
         {effectiveTab === 'settings' ? <SettingsScreen /> : null}
       </View>
     </SafeAreaView>

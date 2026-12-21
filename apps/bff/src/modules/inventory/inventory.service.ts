@@ -2,6 +2,8 @@ import { BadRequestException, Injectable } from '@nestjs/common';
 import { randomUUID } from 'crypto';
 import { DatabaseService } from '../../shared/infrastructure/database/database.service';
 import { AuditService } from '../audit/audit.service';
+import { OutboxRelayService } from '../events/application/outbox-relay.service';
+import { EVENT_TOPICS } from '../events/domain/event-bus.port';
 import { BatchReceiveDto, RegisterMovementDto, TransferStockDto } from './inventory.dto';
 
 @Injectable()
@@ -9,6 +11,7 @@ export class InventoryService {
   constructor(
     private readonly db: DatabaseService,
     private readonly audit: AuditService,
+    private readonly outbox: OutboxRelayService,
   ) {}
 
   async getMultiLocationOverview(search?: string, lowStockOnly = false) {
@@ -183,6 +186,13 @@ export class InventoryService {
         ],
       );
 
+      await this.outbox.enqueueInTransaction(client, {
+        topic: EVENT_TOPICS.STOCK_CHANGED,
+        eventType: `Inventory_${dto.movementType}`,
+        aggregateId: movRes.rows[0].id,
+        payload: { warehouseId: dto.warehouseId, productId: dto.productId, delta, balanceAfter: nextQty },
+      });
+
       return { movementId: movRes.rows[0].id, balanceAfter: nextQty };
     });
 
@@ -260,6 +270,13 @@ export class InventoryService {
         summary.push({ productId, added: entry.quantity, balanceAfter: nextQty });
       }
 
+      await this.outbox.enqueueInTransaction(client, {
+        topic: EVENT_TOPICS.STOCK_CHANGED,
+        eventType: 'InventoryBatchReceived',
+        aggregateId: batchRefId,
+        payload: { warehouseId: dto.warehouseId, itemsCount: summary.length },
+      });
+
       return summary;
     });
 
@@ -336,6 +353,18 @@ export class InventoryService {
          ) VALUES ($1,$2,'IN_TRANSFER',$3,$4,'TRANSFER',$5,$6,$7)`,
         [dto.toWarehouseId, dto.productId, dto.quantity, nextTo, transferRefId, reason, actorUserId],
       );
+
+      await this.outbox.enqueueInTransaction(client, {
+        topic: EVENT_TOPICS.STOCK_CHANGED,
+        eventType: 'InventoryTransferred',
+        aggregateId: transferRefId,
+        payload: {
+          fromWarehouseId: dto.fromWarehouseId,
+          toWarehouseId: dto.toWarehouseId,
+          productId: dto.productId,
+          quantity: dto.quantity,
+        },
+      });
 
       return { transferId: transferRefId, fromBalanceAfter: nextFrom, toBalanceAfter: nextTo };
     });

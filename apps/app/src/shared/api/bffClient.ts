@@ -1,4 +1,4 @@
-const BFF_URL = process.env.EXPO_PUBLIC_BFF_URL || 'http://localhost:3001/api/v1';
+export const BFF_URL = process.env.EXPO_PUBLIC_BFF_URL || 'http://localhost:3001/api/v1';
 
 class BffClient {
   private accessToken: string | null = null;

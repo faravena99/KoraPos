@@ -1,7 +1,7 @@
 import { Ionicons } from '@expo/vector-icons';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Image, Modal, Platform, Pressable, ScrollView, StyleSheet, TextInput, useWindowDimensions, View } from 'react-native';
-import { bffClient, formatCLP } from '../../shared/api/bffClient';
+import { bffClient, BFF_URL, formatCLP } from '../../shared/api/bffClient';
 import { useAppleTheme } from '../../shared/theme/ThemeProvider';
 import {
   AppleBadge,
@@ -15,6 +15,7 @@ import { playPosBeep } from '../../shared/utils/posSound';
 import { QrBarcodeScannerModal } from '../scanner/QrBarcodeScannerModal';
 import {
   BillCounterWidget,
+  CashDrawerMovementModal,
   CashSessionDetail,
   CloseShiftModal,
   SessionHistoryItem,
@@ -101,13 +102,16 @@ export const PosScreen: React.FC = () => {
   const [openingAmount, setOpeningAmount] = useState('50000');
   const [showOpenBillCounter, setShowOpenBillCounter] = useState(false);
   const [showCloseModal, setShowCloseModal] = useState(false);
+  const [showDrawerModal, setShowDrawerModal] = useState(false);
   const [showHistoryModal, setShowHistoryModal] = useState(false);
   const [zReport, setZReport] = useState<ZReportSummary | null>(null);
 
-  // Direct 1-click payment state (all visible on main screen!)
+  // Direct 1-click payment state + Split/Mixed payment mode
   const [selectedPaymentMethodId, setSelectedPaymentMethodId] = useState('');
   const [tenderedAmount, setTenderedAmount] = useState('');
   const [referenceCode, setReferenceCode] = useState('');
+  const [splitMode, setSplitMode] = useState(false);
+  const [splitCashAmount, setSplitCashAmount] = useState('');
   const [showInlineNumpad, setShowInlineNumpad] = useState(false);
 
   // Checkout state
@@ -144,6 +148,22 @@ export const PosScreen: React.FC = () => {
 
   useEffect(() => {
     loadPosData();
+  }, []);
+
+  // Real-time SSE multi-screen stock & sales sync (Pub/Sub Outbox -> SSE)
+  useEffect(() => {
+    if (Platform.OS !== 'web' || typeof EventSource === 'undefined') return;
+    const es = new EventSource(`${BFF_URL}/events/stream`);
+    const onStockOrSale = () => {
+      loadPosData();
+    };
+    es.addEventListener('inventory.stock.changed', onStockOrSale);
+    es.addEventListener('pos.sale.completed', onStockOrSale);
+    return () => {
+      es.removeEventListener('inventory.stock.changed', onStockOrSale);
+      es.removeEventListener('pos.sale.completed', onStockOrSale);
+      es.close();
+    };
   }, []);
 
   // Supermarket keyboard shortcuts on Web (F2 scanner, F4 QR camera, F8 hold/resume, F9 checkout)
@@ -206,10 +226,18 @@ export const PosScreen: React.FC = () => {
     if (!code) return;
     setFeedback(null);
     try {
-      const res = await bffClient.request<{ product: ProductItem & { packQuantity?: number } }>(
-        `/catalog/scan/${encodeURIComponent(code)}`,
-      );
-      addProductToCart(res.product, res.product.packQuantity || 1);
+      const res = await bffClient.request<{
+        product: ProductItem & { packQuantity?: number; embeddedWeightKg?: number | null };
+      }>(`/catalog/scan/${encodeURIComponent(code)}`);
+      if (res.product.embeddedWeightKg && res.product.embeddedWeightKg > 0) {
+        addProductToCart(res.product, res.product.embeddedWeightKg, true);
+        setFeedback({
+          type: 'ok',
+          text: `Etiqueta balanza: ${res.product.name} (${res.product.embeddedWeightKg.toFixed(3)} ${res.product.unitCode})`,
+        });
+      } else {
+        addProductToCart(res.product, res.product.packQuantity || 1);
+      }
       setScanInput('');
     } catch (e) {
       playPosBeep('error', prefs.soundEffects);
@@ -247,10 +275,54 @@ export const PosScreen: React.FC = () => {
   const insufficientCash = isCashPayment && tenderedAmount !== '' && tenderedNum < Math.round(cartTotal);
 
   const handleDirectCheckout = async () => {
-    if (!selectedPaymentMethod || cart.length === 0 || insufficientCash || processingSale) return;
+    if (!selectedPaymentMethod || cart.length === 0 || processingSale) return;
+    const totalRounded = Math.round(cartTotal);
+
+    if (splitMode) {
+      const cashMethod = orderedPaymentMethods.find((m) => m.code === 'CASH');
+      const cardMethod = orderedPaymentMethods.find((m) => m.code === 'DEBIT_CARD') || orderedPaymentMethods.find((m) => m.code !== 'CASH');
+      const cashPart = Number(splitCashAmount || 0);
+      const cardPart = totalRounded - cashPart;
+      if (!cashMethod || !cardMethod || cashPart <= 0 || cardPart <= 0) {
+        setFeedback({ type: 'err', text: 'En pago mixto, el monto en efectivo debe ser mayor a $0 y menor al total.' });
+        return;
+      }
+      setProcessingSale(true);
+      setFeedback(null);
+      try {
+        const idempotencyKey = `sale-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+        const res = await bffClient.request<{ sale: ReceiptData }>('/pos/sales', {
+          method: 'POST',
+          idempotencyKey,
+          body: {
+            cashSessionId: session!.id,
+            items: cart.map((l) => ({ productId: l.product.id, quantity: l.quantity })),
+            payments: [
+              { paymentMethodId: cashMethod.id, amount: cashPart, tenderedAmount: cashPart },
+              { paymentMethodId: cardMethod.id, amount: cardPart, tenderedAmount: cardPart, referenceCode: referenceCode.trim() || 'PAGO-MIXTO' },
+            ],
+          },
+        });
+        playPosBeep('success', prefs.soundEffects);
+        setReceipt(res.sale);
+        setCart([]);
+        setLastScanned(null);
+        setSplitMode(false);
+        setSplitCashAmount('');
+        setReferenceCode('');
+        await loadPosData();
+      } catch (e) {
+        setFeedback({ type: 'err', text: (e as Error).message });
+      } finally {
+        setProcessingSale(false);
+      }
+      return;
+    }
+
+    if (insufficientCash) return;
     await handleConfirmPayment({
       paymentMethodId: selectedPaymentMethod.id,
-      tenderedAmount: isCashPayment ? tenderedNum : Math.round(cartTotal),
+      tenderedAmount: isCashPayment ? tenderedNum : totalRounded,
       referenceCode: referenceCode.trim() || undefined,
     });
     setTenderedAmount('');
@@ -292,11 +364,15 @@ export const PosScreen: React.FC = () => {
     }
   };
 
-  const handleCloseSession = async (countedAmount: number, notes: string) => {
+  const handleCloseSession = async (
+    countedAmount: number,
+    cardCountedAmount: number | undefined,
+    notes: string,
+  ) => {
     if (!session) return;
     const res = await bffClient.request<ZReportSummary>(`/pos/sessions/${session.id}/close`, {
       method: 'POST',
-      body: { countedAmount, notes: notes || undefined },
+      body: { countedAmount, cardCountedAmount, notes: notes || undefined },
     });
     setShowCloseModal(false);
     setSession(null);
@@ -633,10 +709,10 @@ export const PosScreen: React.FC = () => {
 
       {/* 3. ULTRA-FAST 1-CLICK DIRECT PAYMENT BLOCK (ALL INFO VISIBLE AT ONCE!) */}
       <View style={{ gap: 8 }}>
-        {/* Single-Row Sleek Payment Method Selector */}
+        {/* Single-Row Sleek Payment Method Selector + Split Payment Toggle */}
         <View style={[styles.payRow, { backgroundColor: colors.bg }]}>
           {orderedPaymentMethods.map((pm) => {
-            const active = pm.id === selectedPaymentMethod?.id;
+            const active = !splitMode && pm.id === selectedPaymentMethod?.id;
             const shortLabel =
               pm.code === 'CASH'
                 ? 'Efectivo'
@@ -648,7 +724,10 @@ export const PosScreen: React.FC = () => {
             return (
               <Pressable
                 key={pm.id}
-                onPress={() => setSelectedPaymentMethodId(pm.id)}
+                onPress={() => {
+                  setSplitMode(false);
+                  setSelectedPaymentMethodId(pm.id);
+                }}
                 style={[
                   styles.payTab,
                   active && {
@@ -670,10 +749,50 @@ export const PosScreen: React.FC = () => {
               </Pressable>
             );
           })}
+          <Pressable
+            onPress={() => {
+              setSplitMode((v) => !v);
+              if (!splitCashAmount && cartTotal > 0) {
+                setSplitCashAmount(String(Math.floor(cartTotal / 2 / 100) * 100));
+              }
+            }}
+            style={[
+              styles.payTab,
+              splitMode && {
+                backgroundColor: colors.accentSoft,
+              },
+            ]}
+          >
+            <AppleText size={12} weight={splitMode ? '700' : '500'} color={splitMode ? colors.accent : colors.textSecondary}>
+              Mixto
+            </AppleText>
+          </Pressable>
         </View>
 
         {/* Contextual Compact Payment Strip */}
-        {isCashPayment ? (
+        {splitMode ? (
+          <View style={{ gap: 6 }}>
+            <View style={styles.directCashRow}>
+              <View style={{ flex: 1 }}>
+                <AppleInput
+                  icon="cash-outline"
+                  keyboardType="numeric"
+                  value={splitCashAmount}
+                  onChangeText={setSplitCashAmount}
+                  placeholder="Parte en Efectivo"
+                />
+              </View>
+              <View style={[styles.splitRemainderPill, { backgroundColor: colors.accentSoft }]}>
+                <AppleText size={10} weight="600" color={colors.accent}>
+                  DÉBITO
+                </AppleText>
+                <AppleText size={13} weight="700" color={colors.accent} tabular>
+                  {formatCLP(Math.max(0, Math.round(cartTotal) - Number(splitCashAmount || 0)))}
+                </AppleText>
+              </View>
+            </View>
+          </View>
+        ) : isCashPayment ? (
           <View style={{ gap: 6 }}>
             <View style={styles.directCashRow}>
               <View style={{ flex: 1 }}>
@@ -760,13 +879,13 @@ export const PosScreen: React.FC = () => {
         <AppleButton
           label={
             cart.length > 0
-              ? `COBRAR ${formatCLP(cartTotal)} · ${(selectedPaymentMethod?.name || 'EFECTIVO').toUpperCase()}`
+              ? `COBRAR ${formatCLP(cartTotal)} · ${splitMode ? 'PAGO MIXTO' : (selectedPaymentMethod?.name || 'EFECTIVO').toUpperCase()}`
               : 'Escanea productos para cobrar'
           }
           icon="checkmark-circle"
           variant={cart.length > 0 ? 'success' : 'secondary'}
           size="lg"
-          disabled={cart.length === 0 || insufficientCash}
+          disabled={cart.length === 0 || (!splitMode && insufficientCash)}
           loading={processingSale}
           onPress={handleDirectCheckout}
           style={{ minHeight: 50, borderRadius: 13 }}
@@ -774,7 +893,7 @@ export const PosScreen: React.FC = () => {
 
         {isDesktop ? (
           <AppleText size={10} muted style={{ textAlign: 'center' }}>
-            F2 Escáner · F4 QR · F8 Espera · F9 Cobrar Directo
+            F2 Barras · F4 Escáner · F8 Espera · F9 Cobrar Directo
           </AppleText>
         ) : null}
       </View>
@@ -809,6 +928,13 @@ export const PosScreen: React.FC = () => {
         </View>
 
         <View style={styles.shiftActions}>
+          <AppleButton
+            label="Gaveta"
+            icon="swap-vertical-outline"
+            size="sm"
+            variant="secondary"
+            onPress={() => setShowDrawerModal(true)}
+          />
           <AppleButton
             label="Boletas"
             icon="receipt-outline"
@@ -874,7 +1000,7 @@ export const PosScreen: React.FC = () => {
                   icon="barcode-outline"
                   value={scanInput}
                   onChangeText={setScanInput}
-                  placeholder="Escanear código QR / EAN-13 + Enter (F2)..."
+                  placeholder="Pistolear código de barras EAN-13 / PLU (F2)..."
                   onSubmitEditing={() => handleScanCode(scanInput)}
                 />
               </View>
@@ -887,8 +1013,8 @@ export const PosScreen: React.FC = () => {
                 />
               </View>
               <AppleButton
-                label={isCompact ? 'QR' : 'Escanear QR'}
-                icon="qr-code-outline"
+                label={isCompact ? 'Barras' : 'Lector Barras'}
+                icon="barcode-outline"
                 onPress={() => setScannerOpen(true)}
               />
             </View>
@@ -1132,6 +1258,13 @@ export const PosScreen: React.FC = () => {
         onConfirmClose={handleCloseSession}
       />
 
+      <CashDrawerMovementModal
+        visible={showDrawerModal}
+        sessionId={session?.id ?? null}
+        onClose={() => setShowDrawerModal(false)}
+        onChanged={loadPosData}
+      />
+
       <ZReportModal report={zReport} onClose={() => setZReport(null)} />
 
       <ShiftHistoryModal
@@ -1299,6 +1432,14 @@ const styles = StyleSheet.create({
   payRow: { flexDirection: 'row', borderRadius: 11, padding: 3, gap: 3 },
   payTab: { flex: 1, paddingVertical: 7, borderRadius: 8, alignItems: 'center' },
   directCashRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  splitRemainderPill: {
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 11,
+    alignItems: 'flex-end',
+    justifyContent: 'center',
+    minHeight: 40,
+  },
   miniSquareBtn: { width: 40, height: 40, borderRadius: 11, alignItems: 'center', justifyContent: 'center' },
   quickBillsStrip: { flexDirection: 'row', gap: 5 },
   billChip: { flex: 1, paddingVertical: 6, borderRadius: 8, alignItems: 'center' },

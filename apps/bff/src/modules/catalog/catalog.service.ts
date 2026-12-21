@@ -109,6 +109,19 @@ export class CatalogService {
     const clean = code.trim();
     const targetWarehouse = warehouseId || '22222222-2222-4222-8222-222222222201';
 
+    // Support GS1 standard weight-embedded scale barcodes (13 digits starting with 20-29):
+    // Format: [20-29][5-digit PLU][5-digit grams][1 check digit] e.g. 2000101004507 -> PLU "101", 0.450 kg
+    let lookupCode = clean;
+    let embeddedWeightKg: number | null = null;
+    if (/^2[0-9]\d{11}$/.test(clean)) {
+      const rawPlu = clean.slice(2, 7).replace(/^0+/, '') || '0';
+      const grams = Number(clean.slice(7, 12));
+      if (grams > 0) {
+        lookupCode = rawPlu;
+        embeddedWeightKg = Number((grams / 1000).toFixed(3));
+      }
+    }
+
     const res = await this.db.query(
       `SELECT p.id, p.sku, p.name, p.description, p.image_url AS "imageUrl",
               p.base_price::float AS "basePrice",
@@ -130,13 +143,16 @@ export class CatalogService {
          AND p.is_active = TRUE
          AND (pc.id IS NOT NULL OR LOWER(p.sku) = LOWER($1))
        LIMIT 1`,
-      [clean, targetWarehouse],
+      [lookupCode, targetWarehouse],
     );
 
     if (!res.rows[0]) {
-      throw new NotFoundException(`Código no encontrado en catálogo: ${clean}`);
+      throw new NotFoundException(`Código de barras no encontrado: ${clean}`);
     }
-    return res.rows[0];
+    return {
+      ...res.rows[0],
+      embeddedWeightKg,
+    };
   }
 
   async createProduct(dto: CreateProductDto, actorUserId: string) {
@@ -164,8 +180,8 @@ export class CatalogService {
         );
 
         const productId = res.rows[0].id;
-        const primaryCode = dto.primaryCode?.trim() || `QR-${dto.sku.trim().toUpperCase()}`;
-        const primaryType = dto.primaryCodeType || 'QR';
+        const primaryCode = dto.primaryCode?.trim() || dto.sku.trim().toUpperCase();
+        const primaryType = dto.primaryCodeType || (/^\d{13}$/.test(primaryCode) ? 'EAN13' : 'CODE128');
 
         await client.query(
           `INSERT INTO product_codes (product_id, code_value, code_type, pack_quantity, is_primary)

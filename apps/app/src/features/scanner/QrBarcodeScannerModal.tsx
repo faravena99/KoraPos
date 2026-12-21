@@ -1,13 +1,14 @@
+import { Ionicons } from '@expo/vector-icons';
 import React, { useState } from 'react';
 import { Modal, Platform, Pressable, StyleSheet, View } from 'react-native';
 import { useAppleTheme } from '../../shared/theme/ThemeProvider';
 import { AppleButton, AppleCard, AppleInput, AppleText } from '../../shared/ui/AppleComponents';
 
-const SAMPLE_CODES = [
-  { label: 'Agua 1.5L (QR)', code: 'QR-BEB-001' },
-  { label: 'Cola 350ml (EAN)', code: '7801610001028' },
-  { label: 'Leche 1L (QR)', code: 'QR-LAC-001' },
-  { label: 'Detergente 3L (QR)', code: 'QR-LIM-001' },
+const SAMPLE_BARCODES = [
+  { label: 'Agua 1.5L (EAN-13)', code: '7801610001011' },
+  { label: 'Cola 350ml (EAN-13)', code: '7801610001028' },
+  { label: 'Pan 450g (Balanza GS1)', code: '2000101004507' },
+  { label: 'Palta Hass (PLU)', code: '102' },
 ];
 
 export const QrBarcodeScannerModal: React.FC<{
@@ -31,9 +32,12 @@ export const QrBarcodeScannerModal: React.FC<{
       <View style={styles.backdrop}>
         <AppleCard style={styles.modalCard}>
           <View style={styles.header}>
-            <AppleText size={19} weight="700">
-              Escáner QR y Código de Barras
-            </AppleText>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+              <Ionicons name="barcode-outline" size={22} color={colors.accent} />
+              <AppleText size={19} weight="700">
+                Lector de Código de Barras
+              </AppleText>
+            </View>
             <Pressable onPress={onClose}>
               <AppleText size={15} weight="600" color={colors.accent}>
                 Cerrar
@@ -43,39 +47,40 @@ export const QrBarcodeScannerModal: React.FC<{
 
           <AppleText size={13} muted>
             {Platform.OS === 'web'
-              ? 'Escanea con lector USB/Bluetooth o ingresa un código QR/EAN-13 manualmente.'
-              : 'Apunta la cámara al código QR o código de barras del producto.'}
+              ? 'Usa tu pistola láser USB/Bluetooth (EAN-13, UPC, balanza GS1 o PLU corto) o ingresa el código manualmente.'
+              : 'Apunta la cámara al código de barras del envase (EAN-13 / UPC / etiqueta de balanza).'}
           </AppleText>
 
           <NativeCameraViewWrapper onScanned={handleEmit} />
 
-          <View style={{ gap: 10, marginTop: 8 }}>
+          <View style={{ gap: 10, marginTop: 6 }}>
             <AppleInput
-              label="Lectura directa (USB HID o Manual)"
+              label="Código de Barras (EAN-13 / Balanza GS1 / PLU)"
+              icon="barcode-outline"
               value={manualCode}
               onChangeText={setManualCode}
-              placeholder="Ej: QR-BEB-001 o 7801610001011"
+              placeholder="Ej: 7801610001011 o 2000101004507"
               autoFocus
               onSubmitEditing={() => handleEmit(manualCode)}
             />
-            <AppleButton label="Confirmar Código" onPress={() => handleEmit(manualCode)} />
+            <AppleButton label="Confirmar Código" icon="checkmark" onPress={() => handleEmit(manualCode)} />
           </View>
 
-          <View style={{ gap: 8, marginTop: 12 }}>
+          <View style={{ gap: 8, marginTop: 10 }}>
             <AppleText size={12} weight="600" muted>
-              Códigos QR/EAN de prueba rápida:
+              Códigos de barras de prueba rápida (incluye etiqueta de balanza):
             </AppleText>
             <View style={styles.sampleWrap}>
-              {SAMPLE_CODES.map((s) => (
+              {SAMPLE_BARCODES.map((s) => (
                 <Pressable
                   key={s.code}
                   onPress={() => handleEmit(s.code)}
-                  style={[styles.sampleBtn, { backgroundColor: colors.surfaceSecondary, borderColor: colors.border }]}
+                  style={[styles.sampleBtn, { backgroundColor: colors.surfaceSecondary }]}
                 >
                   <AppleText size={12} weight="600">
                     {s.label}
                   </AppleText>
-                  <AppleText size={11} muted>
+                  <AppleText size={11} muted tabular>
                     {s.code}
                   </AppleText>
                 </Pressable>
@@ -94,12 +99,13 @@ const NativeCameraViewWrapper: React.FC<{ onScanned: (code: string) => void }> =
 
   if (Platform.OS === 'web') {
     return (
-      <View style={[styles.webCameraBox, { backgroundColor: colors.surfaceSecondary, borderColor: colors.border }]}>
+      <View style={[styles.webCameraBox, { backgroundColor: colors.surfaceSecondary }]}>
+        <Ionicons name="scan-outline" size={26} color={colors.accent} />
         <AppleText size={14} weight="600">
-          Modo Caja Web Activo
+          Modo Pistola Láser USB / Bluetooth Activo
         </AppleText>
         <AppleText size={12} muted style={{ textAlign: 'center' }}>
-          Conecta un lector USB/Bluetooth o usa los códigos de prueba abajo. En iOS y Android se activa la cámara nativa automáticamente.
+          Escanea directamente el código de barras de fábrica del producto o una etiqueta de balanza (prefijo 20). En iOS y Android se activa la cámara nativa.
         </AppleText>
       </View>
     );
@@ -112,9 +118,9 @@ const NativeCameraViewWrapper: React.FC<{ onScanned: (code: string) => void }> =
 
     if (!permission?.granted) {
       return (
-        <View style={[styles.webCameraBox, { backgroundColor: colors.surfaceSecondary, borderColor: colors.border }]}>
+        <View style={[styles.webCameraBox, { backgroundColor: colors.surfaceSecondary }]}>
           <AppleText size={13} muted>
-            Se requiere permiso de cámara para escanear QR.
+            Se requiere permiso de cámara para leer códigos de barras.
           </AppleText>
           <AppleButton label="Permitir Cámara" onPress={requestPermission} />
         </View>
@@ -125,7 +131,7 @@ const NativeCameraViewWrapper: React.FC<{ onScanned: (code: string) => void }> =
       <View style={styles.cameraFrame}>
         <CameraView
           style={{ flex: 1 }}
-          barcodeScannerSettings={{ barcodeTypes: ['qr', 'ean13', 'ean8', 'upc_a', 'code128'] }}
+          barcodeScannerSettings={{ barcodeTypes: ['ean13', 'ean8', 'upc_a', 'upc_e', 'code128'] }}
           onBarcodeScanned={({ data }: { data: string }) => {
             if (locked || !data) return;
             setLocked(true);
@@ -143,26 +149,27 @@ const NativeCameraViewWrapper: React.FC<{ onScanned: (code: string) => void }> =
 const styles = StyleSheet.create({
   backdrop: {
     flex: 1,
-    backgroundColor: 'rgba(0,0,0,0.48)',
+    backgroundColor: 'rgba(10,10,14,0.52)',
     justifyContent: 'center',
     alignItems: 'center',
     padding: 20,
   },
-  modalCard: { width: '100%', maxWidth: 480, gap: 12 },
+  modalCard: { width: '100%', maxWidth: 490, gap: 12, padding: 22, borderRadius: 22 },
   header: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
   webCameraBox: {
     borderRadius: 14,
-    borderWidth: 1,
-    padding: 18,
+    padding: 16,
     alignItems: 'center',
-    gap: 8,
+    gap: 6,
   },
   cameraFrame: { height: 220, borderRadius: 14, overflow: 'hidden' },
   sampleWrap: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
   sampleBtn: {
+    width: '48%',
+    flexGrow: 1,
     paddingHorizontal: 10,
     paddingVertical: 8,
     borderRadius: 10,
-    borderWidth: StyleSheet.hairlineWidth,
+    gap: 2,
   },
 });
