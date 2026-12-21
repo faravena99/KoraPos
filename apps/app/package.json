@@ -16,6 +16,7 @@
     "@expo/vector-icons": "^14.0.4",
     "expo": "~52.0.37",
     "expo-camera": "~16.0.18",
+    "expo-font": "13.0.4",
     "expo-secure-store": "~14.0.1",
     "expo-status-bar": "~2.0.1",
     "react": "18.3.1",

@@ -6,6 +6,9 @@
     "apps/bff",
     "apps/app"
   ],
+  "overrides": {
+    "expo-font": "~13.0.4"
+  },
   "scripts": {
     "docker:up": "docker compose -f local-dev/docker-compose.yml up -d",
     "docker:down": "docker compose -f local-dev/docker-compose.yml down",
