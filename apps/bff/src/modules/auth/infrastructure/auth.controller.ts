@@ -10,7 +10,8 @@ import {
   UnauthorizedException,
   UseGuards,
 } from '@nestjs/common';
-import { Request, Response } from 'express';
+import { Throttle } from '@nestjs/throttler';
+import { CookieOptions, Request, Response } from 'express';
 import { AuthenticatedUser } from '../../../shared/infrastructure/security/auth-types';
 import { CurrentUser } from '../../../shared/infrastructure/security/current-user.decorator';
 import { JwtAuthGuard } from '../../../shared/infrastructure/security/jwt.guard';
@@ -22,6 +23,7 @@ export class AuthController {
   constructor(private readonly authUseCases: AuthUseCases) {}
 
   @Post('login')
+  @Throttle({ default: { limit: 8, ttl: 60000 } })
   @HttpCode(HttpStatus.OK)
   async login(@Body() dto: LoginDto, @Req() req: Request, @Res({ passthrough: true }) res: Response) {
     const result = await this.authUseCases.login({
@@ -32,10 +34,15 @@ export class AuthController {
     });
 
     this.setAuthCookies(res, result.accessToken, result.refreshToken);
+
+    if (req.headers['x-client-platform'] === 'web') {
+      return { accessToken: result.accessToken, user: result.user };
+    }
     return result;
   }
 
   @Post('refresh')
+  @Throttle({ default: { limit: 20, ttl: 60000 } })
   @HttpCode(HttpStatus.OK)
   async refresh(@Body() dto: RefreshDto, @Req() req: Request, @Res({ passthrough: true }) res: Response) {
     const rawRefreshToken = dto.refreshToken || req.cookies?.['refresh_token'];
@@ -50,6 +57,10 @@ export class AuthController {
     });
 
     this.setAuthCookies(res, result.accessToken, result.refreshToken);
+
+    if (req.headers['x-client-platform'] === 'web') {
+      return { accessToken: result.accessToken, user: result.user };
+    }
     return result;
   }
 
@@ -58,8 +69,9 @@ export class AuthController {
   async logout(@Body() dto: RefreshDto, @Req() req: Request, @Res({ passthrough: true }) res: Response) {
     const rawRefreshToken = dto.refreshToken || req.cookies?.['refresh_token'];
     await this.authUseCases.logout(rawRefreshToken);
-    res.clearCookie('access_token');
-    res.clearCookie('refresh_token');
+    const cookieOpts = this.getBaseCookieOptions();
+    res.clearCookie('access_token', cookieOpts);
+    res.clearCookie('refresh_token', cookieOpts);
     return { ok: true };
   }
 
@@ -71,24 +83,40 @@ export class AuthController {
 
   @Post('verify-supervisor-pin')
   @UseGuards(JwtAuthGuard)
+  @Throttle({ default: { limit: 5, ttl: 60000 } })
   @HttpCode(HttpStatus.OK)
-  async verifySupervisorPin(@Body() dto: VerifySupervisorPinDto) {
-    return this.authUseCases.verifySupervisorPin(dto.pin);
+  async verifySupervisorPin(
+    @Body() dto: VerifySupervisorPinDto,
+    @CurrentUser() user: AuthenticatedUser,
+    @Req() req: Request,
+  ) {
+    return this.authUseCases.verifySupervisorPin(dto.pin, {
+      actorUserId: user.sub,
+      branchIds: user.roles.includes('SUPER_ADMIN') ? undefined : user.branchIds,
+      supervisorUsername: dto.supervisorUsername,
+      ipAddress: req.ip,
+    });
+  }
+
+  private getBaseCookieOptions(): CookieOptions {
+    const isSecure = process.env.COOKIE_SECURE === 'true';
+    const sameSite: 'none' | 'lax' = isSecure ? 'none' : 'lax';
+    return {
+      httpOnly: true,
+      secure: isSecure,
+      sameSite,
+      path: '/',
+    };
   }
 
   private setAuthCookies(res: Response, accessToken: string, refreshToken: string) {
-    const isSecure = process.env.COOKIE_SECURE === 'true';
-    const sameSite = isSecure ? 'none' : 'lax';
+    const base = this.getBaseCookieOptions();
     res.cookie('access_token', accessToken, {
-      httpOnly: true,
-      secure: isSecure,
-      sameSite,
+      ...base,
       maxAge: 15 * 60 * 1000,
     });
     res.cookie('refresh_token', refreshToken, {
-      httpOnly: true,
-      secure: isSecure,
-      sameSite,
+      ...base,
       maxAge: 7 * 24 * 60 * 60 * 1000,
     });
   }

@@ -1,4 +1,4 @@
-import { Injectable, Logger, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
+import { Injectable, Logger, NotFoundException, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
 import Redis from 'ioredis';
 import { Subject } from 'rxjs';
 import { DatabaseService } from '../../../shared/infrastructure/database/database.service';
@@ -88,16 +88,32 @@ export class RedisEventBusAdapter implements EventBusPort, OnModuleInit, OnModul
     // 3. Deliver to all matching idempotent consumers with DLQ protection
     const matching = this.consumers.filter((c) => c.topic === event.topic || c.topic === '*');
     for (const consumer of matching) {
-      await this.deliverIdempotently(consumer, event);
+      await this.deliverIdempotently(consumer, event, { recordDlqOnError: true });
     }
+  }
+
+  /**
+   * Targeted single-consumer delivery for DLQ replay so other consumers & SSE are not re-triggered.
+   * Throws on failure so the DLQ status is only marked REPROCESSED on genuine success.
+   */
+  async deliverToConsumer(consumerName: string, event: DomainEventEnvelope): Promise<void> {
+    const consumer = this.consumers.find((c) => c.name === consumerName);
+    if (!consumer) {
+      throw new NotFoundException(`Consumidor no registrado: ${consumerName}`);
+    }
+    await this.deliverIdempotently(consumer, event, { recordDlqOnError: false });
   }
 
   /**
    * Effectively-once consumer delivery:
    * - Checks/records `(consumer_name, event_id)` in `processed_events`.
-   * - On failure, captures full payload & error in `dead_letter_events` (DLQ).
+   * - On failure, optionally captures full payload & error in `dead_letter_events` (DLQ).
    */
-  async deliverIdempotently(consumer: EventConsumer, event: DomainEventEnvelope): Promise<void> {
+  async deliverIdempotently(
+    consumer: EventConsumer,
+    event: DomainEventEnvelope,
+    options: { recordDlqOnError: boolean } = { recordDlqOnError: true },
+  ): Promise<void> {
     try {
       const already = await this.db.query(
         `SELECT 1 FROM processed_events WHERE consumer_name = $1 AND event_id = $2`,
@@ -116,6 +132,9 @@ export class RedisEventBusAdapter implements EventBusPort, OnModuleInit, OnModul
     } catch (err) {
       const msg = (err as Error).message || 'Unknown consumer error';
       this.logger.error(`Consumer [${consumer.name}] failed for event ${event.eventId}: ${msg}`);
+      if (!options.recordDlqOnError) {
+        throw err;
+      }
       await this.db.query(
         `INSERT INTO dead_letter_events (original_event_id, topic, consumer_name, payload, error_message, status)
          VALUES ($1, $2, $3, $4::jsonb, $5, 'OPEN')`,

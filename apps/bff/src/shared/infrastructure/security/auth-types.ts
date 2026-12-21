@@ -6,4 +6,5 @@ export interface AuthenticatedUser {
   roles: string[];
   permissions: string[];
   branchIds: string[];
+  tokenVersion?: number;
 }

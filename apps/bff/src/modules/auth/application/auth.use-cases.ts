@@ -2,6 +2,7 @@ import { ForbiddenException, Inject, Injectable, UnauthorizedException } from '@
 import { JwtService } from '@nestjs/jwt';
 import { createHash, randomBytes, randomUUID } from 'crypto';
 import { AuthenticatedUser } from '../../../shared/infrastructure/security/auth-types';
+import { getJwtAccessSecret } from '../../../shared/infrastructure/security/jwt-secret.util';
 import { PasswordHasherService } from '../../../shared/infrastructure/security/password-hasher.service';
 import { AuditService } from '../../audit/audit.service';
 import { AUTH_REPOSITORY_PORT, AuthRepositoryPort } from '../domain/auth.port';
@@ -10,6 +11,9 @@ import { AUTH_REPOSITORY_PORT, AuthRepositoryPort } from '../domain/auth.port';
 export class AuthUseCases {
   private readonly maxFailedAttempts = 5;
   private readonly lockMinutes = 15;
+  private readonly maxPinFailedAttempts = 5;
+  private readonly pinLockMinutes = 15;
+  private readonly actorPinAttempts = new Map<string, { count: number; lockedUntil: number }>();
 
   constructor(
     @Inject(AUTH_REPOSITORY_PORT) private readonly authRepo: AuthRepositoryPort,
@@ -61,6 +65,7 @@ export class AuthUseCases {
         roles: rbac.roles,
         permissions: rbac.permissions,
         branchIds: rbac.branchIds,
+        tokenVersion: user.token_version ?? 1,
       },
       familyId,
       params.userAgent,
@@ -137,6 +142,7 @@ export class AuthUseCases {
         roles: rbac.roles,
         permissions: rbac.permissions,
         branchIds: rbac.branchIds,
+        tokenVersion: user.token_version ?? 1,
       },
       stored.family_id,
       params.userAgent,
@@ -186,14 +192,74 @@ export class AuthUseCases {
     };
   }
 
-  async verifySupervisorPin(pin: string): Promise<{ supervisorId: string; fullName: string }> {
-    const supervisors = await this.authRepo.findSupervisorsWithPin();
+  async verifySupervisorPin(
+    pin: string,
+    context?: {
+      actorUserId?: string;
+      branchIds?: string[];
+      supervisorUsername?: string;
+      ipAddress?: string;
+    },
+  ): Promise<{ supervisorId: string; fullName: string }> {
+    const now = Date.now();
+    const actorKey = context?.actorUserId || context?.ipAddress || 'anonymous';
+    const actorState = this.actorPinAttempts.get(actorKey);
+    if (actorState && actorState.lockedUntil > now) {
+      throw new ForbiddenException(
+        'Verificación de PIN bloqueada temporalmente por múltiples intentos fallidos',
+      );
+    }
+
+    const supervisors = await this.authRepo.findSupervisorsWithPin({
+      supervisorUsername: context?.supervisorUsername,
+      branchIds: context?.branchIds,
+    });
+
     for (const sup of supervisors) {
+      if (sup.pin_locked_until && new Date(sup.pin_locked_until).getTime() > now) {
+        continue;
+      }
       const ok = await this.passwordHasher.verify(pin, sup.supervisor_pin_hash);
       if (ok) {
+        this.actorPinAttempts.delete(actorKey);
+        await this.authRepo.resetSupervisorPinFailures(sup.id);
+        await this.auditService.log({
+          actorUserId: context?.actorUserId ?? sup.id,
+          action: 'AUTH_SUPERVISOR_PIN_VERIFIED',
+          entityType: 'user',
+          entityId: sup.id,
+          ipAddress: context?.ipAddress,
+        });
         return { supervisorId: sup.id, fullName: sup.full_name };
       }
     }
+
+    // Track failed attempts per calling actor AND per targeted supervisor
+    const nextCount = (actorState?.count ?? 0) + 1;
+    this.actorPinAttempts.set(actorKey, {
+      count: nextCount,
+      lockedUntil: nextCount >= this.maxPinFailedAttempts ? now + this.pinLockMinutes * 60_000 : 0,
+    });
+
+    if (context?.supervisorUsername && supervisors.length === 1) {
+      await this.authRepo.recordFailedSupervisorPin(
+        supervisors[0].id,
+        this.pinLockMinutes,
+        this.maxPinFailedAttempts,
+      );
+    }
+
+    await this.auditService.log({
+      actorUserId: context?.actorUserId ?? null,
+      action: 'AUTH_SUPERVISOR_PIN_FAILED',
+      entityType: 'security',
+      ipAddress: context?.ipAddress,
+      metadata: {
+        supervisorUsername: context?.supervisorUsername ?? null,
+        attemptCount: nextCount,
+      },
+    });
+
     throw new ForbiddenException('PIN de supervisor inválido');
   }
 
@@ -204,7 +270,7 @@ export class AuthUseCases {
     ipAddress?: string,
   ) {
     const accessToken = await this.jwtService.signAsync(payload, {
-      secret: process.env.JWT_ACCESS_SECRET || 'local_dev_access_secret_key_min_32_chars_itdigital_2026',
+      secret: getJwtAccessSecret(),
       expiresIn: (process.env.JWT_ACCESS_TTL || '15m') as '15m',
     });
 

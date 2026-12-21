@@ -10,14 +10,25 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
   private readonly pool: Pool;
 
   constructor(private readonly passwordHasher: PasswordHasherService) {
+    const isProd = process.env.NODE_ENV === 'production';
     const connectionString =
       process.env.DATABASE_URL ||
-      'postgresql://pos_admin:pos_local_secret_2026@localhost:5432/pos_platform?schema=public';
-    const useSsl = process.env.NODE_ENV === 'production' && !connectionString.includes('localhost');
+      (!isProd ? 'postgresql://pos_admin:pos_local_secret_2026@localhost:5432/pos_platform?schema=public' : '');
+
+    if (!connectionString) {
+      throw new Error('FATAL: DATABASE_URL is required in production');
+    }
+
+    const useSsl = isProd && !connectionString.includes('localhost') && !connectionString.includes('127.0.0.1');
+    const sslConfig = useSsl
+      ? process.env.DATABASE_SSL_CA
+        ? { ca: process.env.DATABASE_SSL_CA, rejectUnauthorized: true }
+        : { rejectUnauthorized: process.env.DATABASE_SSL_REJECT_UNAUTHORIZED !== 'false' }
+      : undefined;
 
     this.pool = new Pool({
       connectionString,
-      ...(useSsl ? { ssl: { rejectUnauthorized: false } } : {}),
+      ...(sslConfig ? { ssl: sslConfig } : {}),
       max: 20,
       idleTimeoutMillis: 30000,
       connectionTimeoutMillis: 8000,
@@ -29,9 +40,21 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
       await this.pool.query('SELECT 1');
       this.logger.log('Connected to PostgreSQL');
       await this.ensureSchemaAndSeeds();
-      await this.ensureDemoUsersSeeded();
+      await this.ensureInitialUsersSeeded();
     } catch (err) {
-      this.logger.warn(`PostgreSQL connection check skipped/failed at boot: ${(err as Error).message}`);
+      this.logger.error(`PostgreSQL initialization failed: ${(err as Error).message}`);
+      if (process.env.NODE_ENV === 'production') {
+        throw err;
+      }
+    }
+  }
+
+  async ping(): Promise<boolean> {
+    try {
+      await this.pool.query('SELECT 1');
+      return true;
+    } catch {
+      return false;
     }
   }
 
@@ -111,16 +134,65 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
   }
 
   /**
-   * Seeds initial demo accounts with genuine scrypt hashes if no users exist yet.
-   * Safe and idempotent across restarts.
+   * Seeds initial users safely:
+   * - In production: NEVER seeds weak demo passwords unless ALLOW_DEMO_SEED=true is explicitly opted in.
+   *   Supports INITIAL_ADMIN_EMAIL + INITIAL_ADMIN_PASSWORD for secure first-time production bootstrap.
+   * - In development: seeds demo accounts automatically when users table is empty.
    */
-  private async ensureDemoUsersSeeded(): Promise<void> {
+  private async ensureInitialUsersSeeded(): Promise<void> {
     const countRes = await this.pool.query<{ count: string }>('SELECT COUNT(*)::text AS count FROM users');
     if (Number(countRes.rows[0]?.count ?? 0) > 0) {
       return;
     }
 
-    this.logger.log('Seeding default platform users (SuperAdmin, Cajero, Bodeguero)...');
+    const branchId = '11111111-1111-4111-8111-111111111101';
+    const isProd = process.env.NODE_ENV === 'production';
+
+    if (process.env.INITIAL_ADMIN_EMAIL && process.env.INITIAL_ADMIN_PASSWORD) {
+      this.logger.log('Bootstrapping initial SUPER_ADMIN account from environment variables...');
+      const passwordHash = await this.passwordHasher.hash(process.env.INITIAL_ADMIN_PASSWORD);
+      const pinHash = process.env.INITIAL_ADMIN_PIN
+        ? await this.passwordHasher.hash(process.env.INITIAL_ADMIN_PIN)
+        : null;
+
+      await this.withTransaction(async (client) => {
+        const userRes = await client.query<{ id: string }>(
+          `INSERT INTO users (email, username, full_name, password_hash, supervisor_pin_hash)
+           VALUES ($1, $2, $3, $4, $5)
+           ON CONFLICT (email) DO NOTHING
+           RETURNING id`,
+          [
+            process.env.INITIAL_ADMIN_EMAIL!.trim().toLowerCase(),
+            (process.env.INITIAL_ADMIN_USERNAME || 'admin').trim(),
+            (process.env.INITIAL_ADMIN_NAME || 'Administrador General').trim(),
+            passwordHash,
+            pinHash,
+          ],
+        );
+        const userId = userRes.rows[0]?.id;
+        if (!userId) return;
+        await client.query(
+          `INSERT INTO user_preferences (user_id, theme_mode, font_scale) VALUES ($1, 'system', 1.00) ON CONFLICT DO NOTHING`,
+          [userId],
+        );
+        await client.query(
+          `INSERT INTO user_roles (user_id, role_id, branch_id)
+           SELECT $1, r.id, $2 FROM roles r WHERE r.code = 'SUPER_ADMIN' ON CONFLICT DO NOTHING`,
+          [userId, branchId],
+        );
+      });
+      return;
+    }
+
+    const allowDemoSeed = process.env.ALLOW_DEMO_SEED === 'true' || !isProd;
+    if (!allowDemoSeed) {
+      this.logger.warn(
+        'No users found in production DB and ALLOW_DEMO_SEED is not enabled. Set INITIAL_ADMIN_EMAIL & INITIAL_ADMIN_PASSWORD to bootstrap the first admin.',
+      );
+      return;
+    }
+
+    this.logger.warn('Seeding demo platform users (development / ALLOW_DEMO_SEED=true only)...');
     const demoUsers = [
       {
         email: 'admin@bazar.cl',
@@ -155,8 +227,6 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
         roleCode: 'WAREHOUSE_OPERATOR',
       },
     ];
-
-    const branchId = '11111111-1111-4111-8111-111111111101';
 
     await this.withTransaction(async (client) => {
       for (const u of demoUsers) {

@@ -13,24 +13,29 @@ export class CatalogController {
   constructor(private readonly catalogService: CatalogService) {}
 
   @Get('reference')
-  async getReference() {
-    return this.catalogService.getReferenceData();
+  async getReference(@CurrentUser() user: AuthenticatedUser) {
+    return this.catalogService.getReferenceData(user);
   }
 
   @Get('products')
   @RequirePermissions('catalog:read')
   async listProducts(
+    @CurrentUser() user: AuthenticatedUser,
     @Query('q') q?: string,
     @Query('categoryId') categoryId?: string,
     @Query('warehouseId') warehouseId?: string,
   ) {
-    return { items: await this.catalogService.listProducts(q, categoryId, warehouseId) };
+    return { items: await this.catalogService.listProducts(user, q, categoryId, warehouseId) };
   }
 
   @Get('scan/:code')
   @RequirePermissions('catalog:read')
-  async scanCode(@Param('code') code: string, @Query('warehouseId') warehouseId?: string) {
-    return { product: await this.catalogService.scanCode(code, warehouseId) };
+  async scanCode(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('code') code: string,
+    @Query('warehouseId') warehouseId?: string,
+  ) {
+    return { product: await this.catalogService.scanCode(user, code, warehouseId) };
   }
 
   @Post('products')

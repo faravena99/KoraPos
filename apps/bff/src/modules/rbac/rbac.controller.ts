@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Param, Patch, Post, Put, UseGuards } from '@nestjs/common';
+import { Body, Controller, Get, Param, ParseUUIDPipe, Patch, Post, Put, UseGuards } from '@nestjs/common';
 import { AuthenticatedUser } from '../../shared/infrastructure/security/auth-types';
 import { CurrentUser } from '../../shared/infrastructure/security/current-user.decorator';
 import { JwtAuthGuard } from '../../shared/infrastructure/security/jwt.guard';
@@ -14,34 +14,34 @@ export class RbacController {
 
   @Get('users')
   @RequirePermissions('users:read')
-  async listUsers() {
-    return { items: await this.rbacService.listUsers() };
+  async listUsers(@CurrentUser() actor: AuthenticatedUser) {
+    return { items: await this.rbacService.listUsers(actor) };
   }
 
   @Post('users')
   @RequirePermissions('users:manage')
   async createUser(@Body() dto: CreateUserDto, @CurrentUser() actor: AuthenticatedUser) {
-    return { user: await this.rbacService.createUser(dto, actor.sub) };
+    return { user: await this.rbacService.createUser(dto, actor) };
   }
 
   @Patch('users/:id/status')
   @RequirePermissions('users:manage')
   async updateUserStatus(
-    @Param('id') id: string,
+    @Param('id', new ParseUUIDPipe()) id: string,
     @Body() dto: UpdateUserStatusDto,
     @CurrentUser() actor: AuthenticatedUser,
   ) {
-    return this.rbacService.updateUserStatus(id, dto.isActive, actor.sub);
+    return this.rbacService.updateUserStatus(id, dto.isActive, actor);
   }
 
   @Put('users/:id/role')
   @RequirePermissions('users:manage')
   async assignRole(
-    @Param('id') id: string,
+    @Param('id', new ParseUUIDPipe()) id: string,
     @Body() dto: AssignRoleDto,
     @CurrentUser() actor: AuthenticatedUser,
   ) {
-    return this.rbacService.assignRole(id, dto, actor.sub);
+    return this.rbacService.assignRole(id, dto, actor);
   }
 
   @Get('roles')
@@ -57,11 +57,11 @@ export class RbacController {
     @Body() dto: UpdateRolePermissionsDto,
     @CurrentUser() actor: AuthenticatedUser,
   ) {
-    return this.rbacService.updateRolePermissions(code, dto.permissionCodes, actor.sub);
+    return this.rbacService.updateRolePermissions(code, dto.permissionCodes, actor);
   }
 
   @Get('branches')
-  async listBranches() {
-    return { items: await this.rbacService.listBranches() };
+  async listBranches(@CurrentUser() actor: AuthenticatedUser) {
+    return { items: await this.rbacService.listBranches(actor) };
   }
 }

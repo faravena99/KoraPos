@@ -40,8 +40,8 @@ services:
 
   bff:
     build:
-      context: ../apps/bff
-      dockerfile: Dockerfile
+      context: ..
+      dockerfile: apps/bff/Dockerfile
       target: development
     container_name: itdigital-bff
     restart: unless-stopped
@@ -49,6 +49,7 @@ services:
       - .env
     environment:
       NODE_ENV: development
+      ALLOW_DEMO_SEED: "true"
       PORT: 3001
       DATABASE_URL: postgresql://${POSTGRES_USER:-pos_admin}:${POSTGRES_PASSWORD:-pos_local_secret_2026}@postgres:5432/${POSTGRES_DB:-pos_platform}?schema=public
       REDIS_HOST: redis
@@ -57,7 +58,7 @@ services:
     ports:
       - "${BFF_PORT:-3001}:3001"
     volumes:
-      - ../apps/bff/src:/app/src:delegated
+      - ../apps/bff/src:/repo/apps/bff/src:delegated
     depends_on:
       postgres:
         condition: service_healthy

@@ -13,6 +13,7 @@ import { RedisEventBusAdapter } from '../infrastructure/redis-event-bus.adapter'
 @Injectable()
 export class OutboxRelayService implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(OutboxRelayService.name);
+  private readonly maxRelayAttempts = 5;
   private timer: NodeJS.Timeout | null = null;
   private isPolling = false;
 
@@ -28,7 +29,6 @@ export class OutboxRelayService implements OnModuleInit, OnModuleDestroy {
       name: 'billing-dte-consumer',
       topic: EVENT_TOPICS.SALE_COMPLETED,
       handle: async (event) => {
-        // Ready to plug SII / OpenFactura DTE adapter here without slowing down POS checkout
         if (event.payload?.simulateBillingFailure) {
           throw new Error('Simulated SII / Billing provider timeout (DLQ verification)');
         }
@@ -44,7 +44,7 @@ export class OutboxRelayService implements OnModuleInit, OnModuleDestroy {
       },
     });
 
-    // Poll Transactional Outbox every 2 seconds (skip-locked, concurrency-safe across multiple BFF pods)
+    // Poll Transactional Outbox every 2 seconds (skip-locked, At-Least-Once across pods)
     this.timer = setInterval(() => {
       this.flushPendingOutbox().catch((err) =>
         this.logger.warn(`Outbox relay poll warning: ${(err as Error).message}`),
@@ -74,13 +74,19 @@ export class OutboxRelayService implements OnModuleInit, OnModuleDestroy {
        RETURNING id`,
       [params.topic, params.eventType, params.aggregateId ?? null, JSON.stringify(params.payload)],
     );
-    // Trigger near-immediate relay right after commit
     setTimeout(() => {
       this.flushPendingOutbox().catch(() => {});
     }, 50);
     return res.rows[0].id;
   }
 
+  /**
+   * Genuine At-Least-Once Relay:
+   * 1. Reclaims stale PROCESSING rows (> 60s old, e.g. crashed pod) back to PENDING.
+   * 2. Atomically claims PENDING rows into PROCESSING with FOR UPDATE SKIP LOCKED.
+   * 3. Publishes each event and marks PUBLISHED *only after* broker publish succeeds.
+   * 4. Retries with exponential backoff up to maxRelayAttempts before marking FAILED + DLQ.
+   */
   async flushPendingOutbox(): Promise<number> {
     if (this.isPolling) return 0;
     this.isPolling = true;
@@ -88,6 +94,13 @@ export class OutboxRelayService implements OnModuleInit, OnModuleDestroy {
 
     try {
       const batch = await this.db.withTransaction(async (client) => {
+        // Recover orphaned PROCESSING events if a previous pod crashed mid-publish
+        await client.query(
+          `UPDATE outbox_events
+           SET status = 'PENDING', locked_at = NULL
+           WHERE status = 'PROCESSING' AND locked_at < NOW() - interval '60 seconds'`,
+        );
+
         const res = await client.query<{
           id: string;
           topic: string;
@@ -107,7 +120,9 @@ export class OutboxRelayService implements OnModuleInit, OnModuleDestroy {
 
         for (const row of res.rows) {
           await client.query(
-            `UPDATE outbox_events SET status = 'PUBLISHED', published_at = NOW(), attempts = attempts + 1 WHERE id = $1`,
+            `UPDATE outbox_events
+             SET status = 'PROCESSING', locked_at = NOW(), attempts = attempts + 1
+             WHERE id = $1`,
             [row.id],
           );
         }
@@ -123,8 +138,42 @@ export class OutboxRelayService implements OnModuleInit, OnModuleDestroy {
           payload: row.payload,
           occurredAt: new Date(row.created_at).toISOString(),
         };
-        await this.eventBus.publish(envelope);
-        processed++;
+
+        try {
+          await this.eventBus.publish(envelope);
+          await this.db.query(
+            `UPDATE outbox_events
+             SET status = 'PUBLISHED', published_at = NOW(), locked_at = NULL, last_error = NULL
+             WHERE id = $1`,
+            [row.id],
+          );
+          processed++;
+        } catch (err) {
+          const msg = (err as Error).message || 'Outbox publish error';
+          const nextAttempt = row.attempts + 1;
+          if (nextAttempt >= this.maxRelayAttempts) {
+            await this.db.query(
+              `UPDATE outbox_events
+               SET status = 'FAILED', locked_at = NULL, last_error = $2
+               WHERE id = $1`,
+              [row.id, msg],
+            );
+            await this.db.query(
+              `INSERT INTO dead_letter_events (original_event_id, topic, consumer_name, payload, error_message, attempts, status)
+               VALUES ($1, $2, 'outbox-relay', $3::jsonb, $4, $5, 'OPEN')`,
+              [row.id, row.topic, JSON.stringify(envelope), msg, nextAttempt],
+            );
+          } else {
+            const backoffSeconds = Math.min(300, Math.pow(2, nextAttempt) * 5);
+            await this.db.query(
+              `UPDATE outbox_events
+               SET status = 'PENDING', locked_at = NULL, last_error = $2,
+                   next_retry_at = NOW() + ($3 || ' seconds')::interval
+               WHERE id = $1`,
+              [row.id, msg, backoffSeconds],
+            );
+          }
+        }
       }
     } finally {
       this.isPolling = false;
@@ -149,7 +198,7 @@ export class OutboxRelayService implements OnModuleInit, OnModuleDestroy {
     return {
       broker: this.eventBus.getBrokerStatus(),
       outbox: {
-        pending: outboxMap['PENDING'] ?? 0,
+        pending: (outboxMap['PENDING'] ?? 0) + (outboxMap['PROCESSING'] ?? 0),
         published: outboxMap['PUBLISHED'] ?? 0,
         failed: outboxMap['FAILED'] ?? 0,
       },
@@ -187,18 +236,31 @@ export class OutboxRelayService implements OnModuleInit, OnModuleDestroy {
     const row = res.rows[0];
     if (!row) throw new NotFoundException('Evento DLQ no encontrado');
 
-    // Clear simulated failure flag if present and re-publish cleanly
     const cleanEnvelope: DomainEventEnvelope = {
       ...row.payload,
       payload: { ...(row.payload?.payload ?? {}), simulateBillingFailure: false },
     };
 
-    await this.busAdapter.publish(cleanEnvelope);
-    await this.db.query(
-      `UPDATE dead_letter_events SET status = 'REPROCESSED', reprocessed_at = NOW(), attempts = attempts + 1 WHERE id = $1`,
-      [dlqId],
-    );
+    try {
+      // Deliver ONLY to the specific consumer that failed (unless outbox-relay itself failed)
+      if (row.consumer_name === 'outbox-relay') {
+        await this.busAdapter.publish(cleanEnvelope);
+      } else {
+        await this.busAdapter.deliverToConsumer(row.consumer_name, cleanEnvelope);
+      }
 
-    return { ok: true, id: dlqId, status: 'REPROCESSED' };
+      await this.db.query(
+        `UPDATE dead_letter_events SET status = 'REPROCESSED', reprocessed_at = NOW(), attempts = attempts + 1 WHERE id = $1`,
+        [dlqId],
+      );
+
+      return { ok: true, id: dlqId, status: 'REPROCESSED' };
+    } catch (err) {
+      await this.db.query(
+        `UPDATE dead_letter_events SET attempts = attempts + 1, error_message = $2 WHERE id = $1`,
+        [dlqId, (err as Error).message || 'Reprocess failed'],
+      );
+      throw err;
+    }
   }
 }

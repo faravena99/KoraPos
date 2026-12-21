@@ -102,16 +102,11 @@ export const WarehouseScreen: React.FC = () => {
     loadData();
   }, []);
 
-  // Real-time SSE sync so stock updates immediately when any cashier sells
+  // Real-time authenticated SSE sync so stock updates immediately when any cashier sells
   useEffect(() => {
-    if (Platform.OS !== 'web' || typeof EventSource === 'undefined') return;
-    const es = new EventSource(`${BFF_URL}/events/stream`);
-    const refresh = () => loadData(search, lowStockOnly);
-    es.addEventListener('inventory.stock.changed', refresh);
-    return () => {
-      es.removeEventListener('inventory.stock.changed', refresh);
-      es.close();
-    };
+    return bffClient.openAuthenticatedEventSource(['inventory.stock.changed'], () => {
+      loadData(search, lowStockOnly);
+    });
   }, [search, lowStockOnly]);
 
   const handleScanQr = async (code: string) => {

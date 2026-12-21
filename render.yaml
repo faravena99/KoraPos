@@ -1,12 +1,12 @@
 services:
-  # 1. NestJS BFF (Docker, Hexagonal Architecture + Auto 3NF Bootstrap)
+  # 1. NestJS BFF (Docker, Hexagonal Architecture + Auto 3NF Bootstrap + Hardened Security)
   - type: web
     name: kora-pos-bff
     runtime: docker
     dockerfilePath: ./apps/bff/Dockerfile
-    dockerContext: ./apps/bff
+    dockerContext: .
     plan: free
-    healthCheckPath: /api/v1/health
+    healthCheckPath: /api/v1/health/ready
     envVars:
       - key: NODE_ENV
         value: production
@@ -14,6 +14,11 @@ services:
         fromDatabase:
           name: kora-pos-db
           property: connectionString
+      # Render managed Postgres uses an internal self-signed CA; supply DATABASE_SSL_CA on paid/VPC DBs and set true
+      - key: DATABASE_SSL_REJECT_UNAUTHORIZED
+        value: "false"
+      - key: ALLOW_DEMO_SEED
+        value: "false"
       - key: JWT_ACCESS_SECRET
         generateValue: true
       - key: JWT_REFRESH_SECRET
@@ -25,17 +30,19 @@ services:
       - key: COOKIE_SECURE
         value: "true"
       - key: CORS_ORIGINS
-        value: https://kora-pos-web.onrender.com,http://localhost:8081
+        value: https://kora-pos-web.onrender.com
 
   # 2. Kora POS Web Client (Expo Web Static Export)
   - type: web
     name: kora-pos-web
     runtime: static
-    buildCommand: npm install && npm run build:web --workspace=apps/app
+    buildCommand: npm ci && npm run build:web --workspace=apps/app
     staticPublishPath: ./apps/app/dist
     envVars:
       - key: EXPO_PUBLIC_BFF_URL
         value: https://kora-pos-bff.onrender.com/api/v1
+      - key: EXPO_PUBLIC_DEMO_MODE
+        value: "false"
     routes:
       - type: rewrite
         source: /*

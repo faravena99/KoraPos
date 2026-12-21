@@ -46,7 +46,7 @@ const AppShell: React.FC = () => {
     if (hasPermission('inventory:read')) {
       tabs.push({ key: 'warehouse', label: 'Bodega', icon: 'cube-outline' });
     }
-    if (hasPermission('audit:read') || hasPermission('pos:sale:void')) {
+    if (hasPermission('reports:read')) {
       tabs.push({ key: 'reports', label: 'Reportes', icon: 'bar-chart-outline' });
     }
     tabs.push({ key: 'settings', label: 'Ajustes', icon: 'settings-outline' });

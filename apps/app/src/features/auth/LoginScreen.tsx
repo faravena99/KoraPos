@@ -6,23 +6,32 @@ import { BRAND_NAME, BRAND_TAGLINE } from '../../shared/theme/tokens';
 import { AppleButton, AppleCard, AppleInput, AppleText, IconName } from '../../shared/ui/AppleComponents';
 import { useAuth } from './AuthContext';
 
-const DEMO_ACCOUNTS: Array<{ label: string; user: string; pass: string; icon: IconName }> = [
-  { label: 'Admin', user: 'admin', pass: 'Admin123!', icon: 'shield-checkmark-outline' },
-  { label: 'Cajero', user: 'cajero1', pass: 'Cajero123!', icon: 'storefront-outline' },
-  { label: 'Bodega', user: 'bodega1', pass: 'Bodega123!', icon: 'cube-outline' },
-];
+const SHOW_DEMO_PROFILES =
+  process.env.EXPO_PUBLIC_DEMO_MODE === 'true' || (typeof __DEV__ !== 'undefined' && __DEV__);
+
+const DEMO_ACCOUNTS: Array<{ label: string; user: string; pass: string; icon: IconName }> = SHOW_DEMO_PROFILES
+  ? [
+      { label: 'Admin', user: 'admin', pass: 'Admin123!', icon: 'shield-checkmark-outline' },
+      { label: 'Cajero', user: 'cajero1', pass: 'Cajero123!', icon: 'storefront-outline' },
+      { label: 'Bodega', user: 'bodega1', pass: 'Bodega123!', icon: 'cube-outline' },
+    ]
+  : [];
 
 export const LoginScreen: React.FC = () => {
   const { colors } = useAppleTheme();
   const { login, loading } = useAuth();
-  const [identifier, setIdentifier] = useState('admin');
-  const [password, setPassword] = useState('Admin123!');
+  const [identifier, setIdentifier] = useState(SHOW_DEMO_PROFILES ? 'admin' : '');
+  const [password, setPassword] = useState(SHOW_DEMO_PROFILES ? 'Admin123!' : '');
   const [error, setError] = useState<string | null>(null);
 
   const handleLogin = async () => {
     setError(null);
+    if (!identifier.trim() || !password) {
+      setError('Ingresa tu usuario y contraseña');
+      return;
+    }
     try {
-      await login(identifier, password);
+      await login(identifier.trim(), password);
     } catch (e) {
       setError((e as Error).message);
     }
@@ -54,7 +63,7 @@ export const LoginScreen: React.FC = () => {
               value={identifier}
               onChangeText={setIdentifier}
               autoCapitalize="none"
-              placeholder="admin@bazar.cl"
+              placeholder="usuario@empresa.cl"
             />
             <AppleInput
               label="Contraseña"
@@ -75,44 +84,52 @@ export const LoginScreen: React.FC = () => {
               </View>
             ) : null}
 
-            <AppleButton label="Ingresar" icon="arrow-forward-outline" size="lg" onPress={handleLogin} loading={loading} />
+            <AppleButton
+              label="Ingresar"
+              icon="arrow-forward-outline"
+              size="lg"
+              onPress={handleLogin}
+              loading={loading}
+            />
           </AppleCard>
 
-          <View style={{ marginTop: 22, gap: 10 }}>
-            <AppleText size={12} weight="600" muted style={{ textAlign: 'center' }}>
-              Perfiles de demostración
-            </AppleText>
-            <View style={styles.demoRow}>
-              {DEMO_ACCOUNTS.map((acc) => {
-                const selected = identifier === acc.user;
-                return (
-                  <Pressable
-                    key={acc.user}
-                    onPress={() => {
-                      setIdentifier(acc.user);
-                      setPassword(acc.pass);
-                    }}
-                    style={[
-                      styles.demoPill,
-                      {
-                        backgroundColor: selected ? colors.accentSoft : colors.surface,
-                        borderColor: selected ? colors.accent : colors.border,
-                      },
-                    ]}
-                  >
-                    <Ionicons
-                      name={acc.icon}
-                      size={16}
-                      color={selected ? colors.accent : colors.textSecondary}
-                    />
-                    <AppleText size={13} weight="600" color={selected ? colors.accent : colors.textPrimary}>
-                      {acc.label}
-                    </AppleText>
-                  </Pressable>
-                );
-              })}
+          {SHOW_DEMO_PROFILES && DEMO_ACCOUNTS.length > 0 ? (
+            <View style={{ marginTop: 22, gap: 10 }}>
+              <AppleText size={12} weight="600" muted style={{ textAlign: 'center' }}>
+                Perfiles de demostración (solo desarrollo)
+              </AppleText>
+              <View style={styles.demoRow}>
+                {DEMO_ACCOUNTS.map((acc) => {
+                  const selected = identifier === acc.user;
+                  return (
+                    <Pressable
+                      key={acc.user}
+                      onPress={() => {
+                        setIdentifier(acc.user);
+                        setPassword(acc.pass);
+                      }}
+                      style={[
+                        styles.demoPill,
+                        {
+                          backgroundColor: selected ? colors.accentSoft : colors.surface,
+                          borderColor: selected ? colors.accent : colors.border,
+                        },
+                      ]}
+                    >
+                      <Ionicons
+                        name={acc.icon}
+                        size={16}
+                        color={selected ? colors.accent : colors.textSecondary}
+                      />
+                      <AppleText size={13} weight="600" color={selected ? colors.accent : colors.textPrimary}>
+                        {acc.label}
+                      </AppleText>
+                    </Pressable>
+                  );
+                })}
+              </View>
             </View>
-          </View>
+          ) : null}
         </View>
       </ScrollView>
     </KeyboardAvoidingView>

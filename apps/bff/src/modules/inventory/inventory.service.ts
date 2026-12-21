@@ -1,6 +1,8 @@
-import { BadRequestException, Injectable } from '@nestjs/common';
+import { BadRequestException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { randomUUID } from 'crypto';
 import { DatabaseService } from '../../shared/infrastructure/database/database.service';
+import { AuthenticatedUser } from '../../shared/infrastructure/security/auth-types';
+import { assertBranchAccess, isSuperAdmin } from '../../shared/infrastructure/security/branch-access.util';
 import { AuditService } from '../audit/audit.service';
 import { OutboxRelayService } from '../events/application/outbox-relay.service';
 import { EVENT_TOPICS } from '../events/domain/event-bus.port';
@@ -14,12 +16,51 @@ export class InventoryService {
     private readonly outbox: OutboxRelayService,
   ) {}
 
-  async getMultiLocationOverview(search?: string, lowStockOnly = false) {
+  private async getAuthorizedWarehouse(actor: AuthenticatedUser, warehouseId: string): Promise<{ id: string; branch_id: string }> {
+    const res = await this.db.query<{ id: string; branch_id: string }>(
+      `SELECT id, branch_id FROM warehouses WHERE id = $1 AND is_active = TRUE`,
+      [warehouseId],
+    );
+    if (!res.rows[0]) {
+      throw new NotFoundException('Bodega no encontrada o inactiva');
+    }
+    assertBranchAccess(actor, res.rows[0].branch_id);
+    return res.rows[0];
+  }
+
+  private async assertUnitDecimalRules(items: Array<{ productId: string; quantity: number }>): Promise<void> {
+    const ids = Array.from(new Set(items.map((i) => i.productId)));
+    const res = await this.db.query<{ id: string; name: string; allows_decimal: boolean }>(
+      `SELECT p.id, p.name, u.allows_decimal
+       FROM products p
+       JOIN units_of_measure u ON u.id = p.unit_id
+       WHERE p.id = ANY($1::uuid[]) AND p.deleted_at IS NULL`,
+      [ids],
+    );
+    const map = new Map(res.rows.map((r) => [r.id, r]));
+    for (const item of items) {
+      const prod = map.get(item.productId);
+      if (!prod) {
+        throw new BadRequestException('Uno o más productos no existen');
+      }
+      if (!prod.allows_decimal && !Number.isInteger(item.quantity)) {
+        throw new BadRequestException(`El producto "${prod.name}" solo admite cantidades enteras`);
+      }
+    }
+  }
+
+  async getMultiLocationOverview(actor: AuthenticatedUser, search?: string, lowStockOnly = false) {
     const params: unknown[] = [];
     const where: string[] = ['p.deleted_at IS NULL', 'p.is_active = TRUE'];
+    let warehouseJoinClause = 'LEFT JOIN warehouses w ON w.id = sb.warehouse_id';
+
+    if (!isSuperAdmin(actor) && actor.branchIds.length > 0) {
+      params.push(actor.branchIds);
+      warehouseJoinClause = `LEFT JOIN warehouses w ON w.id = sb.warehouse_id AND w.branch_id = ANY($${params.length}::uuid[])`;
+    }
 
     if (search && search.trim()) {
-      params.push(`%${search.trim()}%`);
+      params.push(`%${search.trim().slice(0, 120)}%`);
       const idx = params.length;
       where.push(
         `(p.name ILIKE $${idx} OR p.sku ILIKE $${idx} OR EXISTS (
@@ -35,14 +76,14 @@ export class InventoryService {
               p.min_stock::float AS "minStock",
               COALESCE(SUM(CASE WHEN w.warehouse_type = 'SALES_FLOOR' THEN sb.quantity ELSE 0 END), 0)::float AS "salesFloorQty",
               COALESCE(SUM(CASE WHEN w.warehouse_type = 'STORAGE' THEN sb.quantity ELSE 0 END), 0)::float AS "storageQty",
-              COALESCE(SUM(sb.quantity), 0)::float AS "totalQty",
+              COALESCE(SUM(CASE WHEN w.id IS NOT NULL THEN sb.quantity ELSE 0 END), 0)::float AS "totalQty",
               (COALESCE(SUM(CASE WHEN w.warehouse_type = 'SALES_FLOOR' THEN sb.quantity ELSE 0 END), 0) <= p.min_stock) AS "isLowStock",
               (SELECT pc.code_value FROM product_codes pc WHERE pc.product_id = p.id ORDER BY pc.is_primary DESC LIMIT 1) AS "primaryCode"
        FROM products p
        JOIN categories c ON c.id = p.category_id
        JOIN units_of_measure u ON u.id = p.unit_id
        LEFT JOIN stock_balances sb ON sb.product_id = p.id
-       LEFT JOIN warehouses w ON w.id = sb.warehouse_id
+       ${warehouseJoinClause}
        WHERE ${where.join(' AND ')}
        GROUP BY p.id, c.id, u.id
        ORDER BY "isLowStock" DESC, p.name ASC`,
@@ -66,14 +107,19 @@ export class InventoryService {
     };
   }
 
-  async getStock(warehouseId?: string, lowStockOnly = false) {
+  async getStock(actor: AuthenticatedUser, warehouseId?: string, lowStockOnly = false) {
     const params: unknown[] = [];
     const where: string[] = ['p.deleted_at IS NULL', 'p.is_active = TRUE'];
 
     if (warehouseId) {
+      await this.getAuthorizedWarehouse(actor, warehouseId);
       params.push(warehouseId);
       where.push(`w.id = $${params.length}`);
+    } else if (!isSuperAdmin(actor) && actor.branchIds.length > 0) {
+      params.push(actor.branchIds);
+      where.push(`w.branch_id = ANY($${params.length}::uuid[])`);
     }
+
     if (lowStockOnly) {
       where.push(`COALESCE(sb.quantity, 0) <= p.min_stock`);
     }
@@ -98,14 +144,19 @@ export class InventoryService {
     return res.rows;
   }
 
-  async getKardex(warehouseId?: string, productId?: string, limit = 100) {
+  async getKardex(actor: AuthenticatedUser, warehouseId?: string, productId?: string, limit = 100) {
     const params: unknown[] = [];
     const where: string[] = [];
 
     if (warehouseId) {
+      await this.getAuthorizedWarehouse(actor, warehouseId);
       params.push(warehouseId);
       where.push(`m.warehouse_id = $${params.length}`);
+    } else if (!isSuperAdmin(actor) && actor.branchIds.length > 0) {
+      params.push(actor.branchIds);
+      where.push(`w.branch_id = ANY($${params.length}::uuid[])`);
     }
+
     if (productId) {
       params.push(productId);
       where.push(`m.product_id = $${params.length}`);
@@ -134,12 +185,19 @@ export class InventoryService {
     return res.rows;
   }
 
-  async registerMovement(dto: RegisterMovementDto, actorUserId: string) {
+  async registerMovement(dto: RegisterMovementDto, actor: AuthenticatedUser) {
+    // Enforce granular authorization: waste/adjustments require inventory:adjust
+    if (dto.movementType !== 'IN_PURCHASE' && !actor.permissions.includes('inventory:adjust')) {
+      throw new ForbiddenException('Permisos insuficientes: requiere inventory:adjust para mermas o ajustes');
+    }
+
+    const wh = await this.getAuthorizedWarehouse(actor, dto.warehouseId);
+    await this.assertUnitDecimalRules([{ productId: dto.productId, quantity: dto.quantity }]);
+
     const isOutbound = dto.movementType === 'ADJUSTMENT_OUT' || dto.movementType === 'OUT_WASTE';
     const delta = isOutbound ? -Math.abs(dto.quantity) : Math.abs(dto.quantity);
 
     const result = await this.db.withTransaction(async (client) => {
-      // Ensure balance row exists before row-level lock
       await client.query(
         `INSERT INTO stock_balances (warehouse_id, product_id, quantity)
          VALUES ($1, $2, 0)
@@ -182,7 +240,7 @@ export class InventoryService {
           dto.unitCost ?? null,
           dto.supplierId ?? null,
           dto.reason.trim(),
-          actorUserId,
+          actor.sub,
         ],
       );
 
@@ -190,14 +248,20 @@ export class InventoryService {
         topic: EVENT_TOPICS.STOCK_CHANGED,
         eventType: `Inventory_${dto.movementType}`,
         aggregateId: movRes.rows[0].id,
-        payload: { warehouseId: dto.warehouseId, productId: dto.productId, delta, balanceAfter: nextQty },
+        payload: {
+          branchId: wh.branch_id,
+          warehouseId: dto.warehouseId,
+          productId: dto.productId,
+          delta,
+          balanceAfter: nextQty,
+        },
       });
 
       return { movementId: movRes.rows[0].id, balanceAfter: nextQty };
     });
 
     await this.audit.log({
-      actorUserId,
+      actorUserId: actor.sub,
       action: `INVENTORY_${dto.movementType}`,
       entityType: 'inventory_movement',
       entityId: result.movementId,
@@ -207,11 +271,13 @@ export class InventoryService {
     return result;
   }
 
-  async batchReceive(dto: BatchReceiveDto, actorUserId: string) {
+  async batchReceive(dto: BatchReceiveDto, actor: AuthenticatedUser) {
+    const wh = await this.getAuthorizedWarehouse(actor, dto.warehouseId);
+    await this.assertUnitDecimalRules(dto.items);
+
     const batchRefId = randomUUID();
     const reason = dto.reason?.trim() || 'Ingreso de mercadería';
 
-    // Aggregate duplicate product lines & sort deterministically to prevent deadlocks
     const grouped = new Map<string, { quantity: number; unitCost?: number }>();
     for (const item of dto.items) {
       const prev = grouped.get(item.productId);
@@ -263,7 +329,7 @@ export class InventoryService {
             dto.supplierId ?? null,
             batchRefId,
             reason,
-            actorUserId,
+            actor.sub,
           ],
         );
 
@@ -274,14 +340,14 @@ export class InventoryService {
         topic: EVENT_TOPICS.STOCK_CHANGED,
         eventType: 'InventoryBatchReceived',
         aggregateId: batchRefId,
-        payload: { warehouseId: dto.warehouseId, itemsCount: summary.length },
+        payload: { branchId: wh.branch_id, warehouseId: dto.warehouseId, itemsCount: summary.length },
       });
 
       return summary;
     });
 
     await this.audit.log({
-      actorUserId,
+      actorUserId: actor.sub,
       action: 'INVENTORY_BATCH_RECEIVE',
       entityType: 'inventory_batch',
       entityId: batchRefId,
@@ -291,16 +357,19 @@ export class InventoryService {
     return { batchId: batchRefId, itemsProcessed: results.length, results };
   }
 
-  async transferStock(dto: TransferStockDto, actorUserId: string) {
+  async transferStock(dto: TransferStockDto, actor: AuthenticatedUser) {
     if (dto.fromWarehouseId === dto.toWarehouseId) {
       throw new BadRequestException('La bodega de origen y destino deben ser distintas');
     }
+
+    const fromWh = await this.getAuthorizedWarehouse(actor, dto.fromWarehouseId);
+    await this.getAuthorizedWarehouse(actor, dto.toWarehouseId);
+    await this.assertUnitDecimalRules([{ productId: dto.productId, quantity: dto.quantity }]);
 
     const transferRefId = randomUUID();
     const reason = dto.reason?.trim() || 'Reposición / traspaso interno';
 
     const result = await this.db.withTransaction(async (client) => {
-      // Deterministic lock ordering to prevent deadlocks
       const orderedWarehouses = [dto.fromWarehouseId, dto.toWarehouseId].sort();
       for (const whId of orderedWarehouses) {
         await client.query(
@@ -343,7 +412,7 @@ export class InventoryService {
            warehouse_id, product_id, movement_type, quantity_delta, balance_after,
            reference_type, reference_id, reason, performed_by
          ) VALUES ($1,$2,'OUT_TRANSFER',$3,$4,'TRANSFER',$5,$6,$7)`,
-        [dto.fromWarehouseId, dto.productId, -dto.quantity, nextFrom, transferRefId, reason, actorUserId],
+        [dto.fromWarehouseId, dto.productId, -dto.quantity, nextFrom, transferRefId, reason, actor.sub],
       );
 
       await client.query(
@@ -351,7 +420,7 @@ export class InventoryService {
            warehouse_id, product_id, movement_type, quantity_delta, balance_after,
            reference_type, reference_id, reason, performed_by
          ) VALUES ($1,$2,'IN_TRANSFER',$3,$4,'TRANSFER',$5,$6,$7)`,
-        [dto.toWarehouseId, dto.productId, dto.quantity, nextTo, transferRefId, reason, actorUserId],
+        [dto.toWarehouseId, dto.productId, dto.quantity, nextTo, transferRefId, reason, actor.sub],
       );
 
       await this.outbox.enqueueInTransaction(client, {
@@ -359,6 +428,7 @@ export class InventoryService {
         eventType: 'InventoryTransferred',
         aggregateId: transferRefId,
         payload: {
+          branchId: fromWh.branch_id,
           fromWarehouseId: dto.fromWarehouseId,
           toWarehouseId: dto.toWarehouseId,
           productId: dto.productId,
@@ -370,7 +440,7 @@ export class InventoryService {
     });
 
     await this.audit.log({
-      actorUserId,
+      actorUserId: actor.sub,
       action: 'INVENTORY_TRANSFER',
       entityType: 'transfer',
       entityId: transferRefId,

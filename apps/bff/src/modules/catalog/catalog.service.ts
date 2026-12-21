@@ -1,5 +1,7 @@
 import { ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { DatabaseService } from '../../shared/infrastructure/database/database.service';
+import { AuthenticatedUser } from '../../shared/infrastructure/security/auth-types';
+import { assertBranchAccess, isSuperAdmin } from '../../shared/infrastructure/security/branch-access.util';
 import { AuditService } from '../audit/audit.service';
 import { CreateProductDto } from './catalog.dto';
 
@@ -10,7 +12,11 @@ export class CatalogService {
     private readonly audit: AuditService,
   ) {}
 
-  async getReferenceData() {
+  async getReferenceData(actor: AuthenticatedUser) {
+    const scopedToBranches = !isSuperAdmin(actor) && actor.branchIds.length > 0;
+    const branchParams = scopedToBranches ? [actor.branchIds] : [];
+    const branchClause = scopedToBranches ? 'AND branch_id = ANY($1::uuid[])' : '';
+
     const [categories, brands, units, taxRates, warehouses, cashRegisters, paymentMethods, suppliers] =
       await Promise.all([
         this.db.query(`SELECT id, code, name FROM categories WHERE is_active = TRUE ORDER BY name`),
@@ -24,11 +30,13 @@ export class CatalogService {
         ),
         this.db.query(
           `SELECT id, branch_id AS "branchId", code, name, warehouse_type AS "warehouseType"
-           FROM warehouses WHERE is_active = TRUE ORDER BY warehouse_type DESC, code`,
+           FROM warehouses WHERE is_active = TRUE ${branchClause} ORDER BY warehouse_type DESC, code`,
+          branchParams,
         ),
         this.db.query(
           `SELECT id, branch_id AS "branchId", warehouse_id AS "warehouseId", code, name
-           FROM cash_registers WHERE is_active = TRUE ORDER BY code`,
+           FROM cash_registers WHERE is_active = TRUE ${branchClause} ORDER BY code`,
+          branchParams,
         ),
         this.db.query(
           `SELECT id, code, name, requires_ref AS "requiresRef"
@@ -49,13 +57,42 @@ export class CatalogService {
     };
   }
 
-  async listProducts(search?: string, categoryId?: string, warehouseId?: string) {
-    const targetWarehouse = warehouseId || '22222222-2222-4222-8222-222222222201';
+  private async resolveAllowedWarehouseId(actor: AuthenticatedUser, warehouseId?: string): Promise<string> {
+    if (warehouseId) {
+      const wh = await this.db.query<{ id: string; branch_id: string }>(
+        `SELECT id, branch_id FROM warehouses WHERE id = $1 AND is_active = TRUE`,
+        [warehouseId],
+      );
+      if (!wh.rows[0]) {
+        throw new NotFoundException('Bodega no encontrada');
+      }
+      assertBranchAccess(actor, wh.rows[0].branch_id);
+      return wh.rows[0].id;
+    }
+
+    const params: unknown[] = [];
+    let branchFilter = '';
+    if (!isSuperAdmin(actor) && actor.branchIds.length > 0) {
+      params.push(actor.branchIds);
+      branchFilter = `AND branch_id = ANY($1::uuid[])`;
+    }
+    const defaultWh = await this.db.query<{ id: string }>(
+      `SELECT id FROM warehouses
+       WHERE is_active = TRUE ${branchFilter}
+       ORDER BY (warehouse_type = 'SALES_FLOOR') DESC, code ASC
+       LIMIT 1`,
+      params,
+    );
+    return defaultWh.rows[0]?.id || '22222222-2222-4222-8222-222222222201';
+  }
+
+  async listProducts(actor: AuthenticatedUser, search?: string, categoryId?: string, warehouseId?: string) {
+    const targetWarehouse = await this.resolveAllowedWarehouseId(actor, warehouseId);
     const params: unknown[] = [targetWarehouse];
     const conditions: string[] = ['p.deleted_at IS NULL', 'p.is_active = TRUE'];
 
     if (search && search.trim()) {
-      params.push(`%${search.trim()}%`);
+      params.push(`%${search.trim().slice(0, 120)}%`);
       const idx = params.length;
       conditions.push(
         `(p.name ILIKE $${idx} OR p.sku ILIKE $${idx} OR EXISTS (
@@ -74,6 +111,7 @@ export class CatalogService {
               p.base_price::float AS "basePrice",
               p.cost_price::float AS "costPrice",
               p.min_stock::float AS "minStock",
+              COALESCE(p.version, 1)::int AS version,
               c.id AS "categoryId", c.name AS "categoryName",
               b.name AS "brandName",
               u.code AS "unitCode", u.allows_decimal AS "allowsDecimal",
@@ -105,9 +143,9 @@ export class CatalogService {
     return res.rows;
   }
 
-  async scanCode(code: string, warehouseId?: string) {
-    const clean = code.trim();
-    const targetWarehouse = warehouseId || '22222222-2222-4222-8222-222222222201';
+  async scanCode(actor: AuthenticatedUser, code: string, warehouseId?: string) {
+    const clean = code.trim().slice(0, 128);
+    const targetWarehouse = await this.resolveAllowedWarehouseId(actor, warehouseId);
 
     // Support GS1 standard weight-embedded scale barcodes (13 digits starting with 20-29):
     // Format: [20-29][5-digit PLU][5-digit grams][1 check digit] e.g. 2000101004507 -> PLU "101", 0.450 kg

@@ -150,20 +150,14 @@ export const PosScreen: React.FC = () => {
     loadPosData();
   }, []);
 
-  // Real-time SSE multi-screen stock & sales sync (Pub/Sub Outbox -> SSE)
+  // Real-time authenticated SSE multi-screen stock & sales sync (Pub/Sub Outbox -> Ticketed SSE)
   useEffect(() => {
-    if (Platform.OS !== 'web' || typeof EventSource === 'undefined') return;
-    const es = new EventSource(`${BFF_URL}/events/stream`);
-    const onStockOrSale = () => {
-      loadPosData();
-    };
-    es.addEventListener('inventory.stock.changed', onStockOrSale);
-    es.addEventListener('pos.sale.completed', onStockOrSale);
-    return () => {
-      es.removeEventListener('inventory.stock.changed', onStockOrSale);
-      es.removeEventListener('pos.sale.completed', onStockOrSale);
-      es.close();
-    };
+    return bffClient.openAuthenticatedEventSource(
+      ['inventory.stock.changed', 'pos.sale.completed', 'pos.sale.voided'],
+      () => {
+        loadPosData();
+      },
+    );
   }, []);
 
   // Supermarket keyboard shortcuts on Web (F2 scanner, F4 QR camera, F8 hold/resume, F9 checkout)

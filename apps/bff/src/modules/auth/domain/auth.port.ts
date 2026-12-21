@@ -8,6 +8,9 @@ export interface UserAuthRecord {
   is_active: boolean;
   failed_login_count: number;
   locked_until: Date | null;
+  token_version: number;
+  pin_failed_count?: number;
+  pin_locked_until?: Date | null;
 }
 
 export interface UserRbacContext {
@@ -22,6 +25,15 @@ export interface RefreshTokenRecord {
   family_id: string;
   expires_at: Date;
   revoked_at: Date | null;
+}
+
+export interface SupervisorPinRecord {
+  id: string;
+  username: string;
+  full_name: string;
+  supervisor_pin_hash: string;
+  pin_failed_count: number;
+  pin_locked_until: Date | null;
 }
 
 export const AUTH_REPOSITORY_PORT = Symbol('AUTH_REPOSITORY_PORT');
@@ -44,5 +56,11 @@ export interface AuthRepositoryPort {
   findRefreshTokenByHash(tokenHash: string): Promise<RefreshTokenRecord | null>;
   revokeRefreshToken(id: string): Promise<void>;
   revokeTokenFamily(familyId: string): Promise<void>;
-  findSupervisorsWithPin(): Promise<Array<{ id: string; full_name: string; supervisor_pin_hash: string }>>;
+  revokeAllUserTokens(userId: string): Promise<void>;
+  findSupervisorsWithPin(options?: {
+    supervisorUsername?: string;
+    branchIds?: string[];
+  }): Promise<SupervisorPinRecord[]>;
+  recordFailedSupervisorPin(userId: string, lockMinutes: number, maxAttempts: number): Promise<void>;
+  resetSupervisorPinFailures(userId: string): Promise<void>;
 }

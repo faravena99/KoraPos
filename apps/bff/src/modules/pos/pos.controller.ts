@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Headers, Param, Post, Query, UseGuards } from '@nestjs/common';
+import { Body, Controller, Get, Headers, Param, ParseUUIDPipe, Post, Query, UseGuards } from '@nestjs/common';
 import { AuthenticatedUser } from '../../shared/infrastructure/security/auth-types';
 import { CurrentUser } from '../../shared/infrastructure/security/current-user.decorator';
 import { JwtAuthGuard } from '../../shared/infrastructure/security/jwt.guard';
@@ -21,13 +21,13 @@ export class PosController {
   @Get('sessions/current')
   @RequirePermissions('pos:sale:read')
   async getCurrentSession(@CurrentUser() user: AuthenticatedUser) {
-    return { session: await this.posService.getCurrentSession(user.sub) };
+    return { session: await this.posService.getCurrentSession(user) };
   }
 
   @Get('sessions/history')
   @RequirePermissions('pos:sale:read')
-  async listSessionsHistory(@Query('limit') limit?: number) {
-    return { items: await this.posService.listSessionsHistory(limit ? Number(limit) : 20) };
+  async listSessionsHistory(@CurrentUser() user: AuthenticatedUser, @Query('limit') limit?: number) {
+    return { items: await this.posService.listSessionsHistory(user, limit ? Number(limit) : 20) };
   }
 
   @Post('sessions/open')
@@ -39,7 +39,7 @@ export class PosController {
   @Post('sessions/:id/close')
   @RequirePermissions('pos:session:close')
   async closeSession(
-    @Param('id') id: string,
+    @Param('id', new ParseUUIDPipe()) id: string,
     @Body() dto: CloseCashSessionDto,
     @CurrentUser() user: AuthenticatedUser,
   ) {
@@ -48,14 +48,17 @@ export class PosController {
 
   @Get('sessions/:id/cash-movements')
   @RequirePermissions('pos:sale:read')
-  async listCashMovements(@Param('id') id: string) {
-    return { items: await this.posService.listCashDrawerMovements(id) };
+  async listCashMovements(
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    return { items: await this.posService.listCashDrawerMovements(id, user) };
   }
 
   @Post('sessions/:id/cash-movements')
   @RequirePermissions('pos:session:open')
   async addCashMovement(
-    @Param('id') id: string,
+    @Param('id', new ParseUUIDPipe()) id: string,
     @Body() dto: CreateCashDrawerMovementDto,
     @CurrentUser() user: AuthenticatedUser,
   ) {
@@ -74,13 +77,14 @@ export class PosController {
 
   @Get('sales')
   @RequirePermissions('pos:sale:read')
-  async listSales(@Query('limit') limit?: number) {
-    return { items: await this.posService.listSales(limit ? Number(limit) : 50) };
+  async listSales(@CurrentUser() user: AuthenticatedUser, @Query('limit') limit?: number) {
+    return { items: await this.posService.listSales(user, limit ? Number(limit) : 50) };
   }
 
   @Post('sales/:id/void')
+  @RequirePermissions('pos:sale:read')
   async voidSale(
-    @Param('id') id: string,
+    @Param('id', new ParseUUIDPipe()) id: string,
     @Body() dto: VoidSaleDto,
     @CurrentUser() user: AuthenticatedUser,
   ) {

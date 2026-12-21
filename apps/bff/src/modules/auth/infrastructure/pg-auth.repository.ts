@@ -3,6 +3,7 @@ import { DatabaseService } from '../../../shared/infrastructure/database/databas
 import {
   AuthRepositoryPort,
   RefreshTokenRecord,
+  SupervisorPinRecord,
   UserAuthRecord,
   UserRbacContext,
 } from '../domain/auth.port';
@@ -14,7 +15,10 @@ export class PgAuthRepository implements AuthRepositoryPort {
   async findUserByIdentifier(identifier: string): Promise<UserAuthRecord | null> {
     const res = await this.db.query<UserAuthRecord>(
       `SELECT id, email, username, full_name, password_hash, supervisor_pin_hash,
-              is_active, failed_login_count, locked_until
+              is_active, failed_login_count, locked_until,
+              COALESCE(token_version, 1) AS token_version,
+              COALESCE(pin_failed_count, 0) AS pin_failed_count,
+              pin_locked_until
        FROM users
        WHERE deleted_at IS NULL AND (LOWER(email) = LOWER($1) OR LOWER(username) = LOWER($1))
        LIMIT 1`,
@@ -26,7 +30,10 @@ export class PgAuthRepository implements AuthRepositoryPort {
   async findUserById(userId: string): Promise<UserAuthRecord | null> {
     const res = await this.db.query<UserAuthRecord>(
       `SELECT id, email, username, full_name, password_hash, supervisor_pin_hash,
-              is_active, failed_login_count, locked_until
+              is_active, failed_login_count, locked_until,
+              COALESCE(token_version, 1) AS token_version,
+              COALESCE(pin_failed_count, 0) AS pin_failed_count,
+              pin_locked_until
        FROM users
        WHERE deleted_at IS NULL AND id = $1
        LIMIT 1`,
@@ -150,18 +157,67 @@ export class PgAuthRepository implements AuthRepositoryPort {
     );
   }
 
-  async findSupervisorsWithPin(): Promise<Array<{ id: string; full_name: string; supervisor_pin_hash: string }>> {
-    const res = await this.db.query<{ id: string; full_name: string; supervisor_pin_hash: string }>(
-      `SELECT DISTINCT u.id, u.full_name, u.supervisor_pin_hash
+  async revokeAllUserTokens(userId: string): Promise<void> {
+    await this.db.query(
+      `UPDATE refresh_tokens SET revoked_at = NOW() WHERE user_id = $1 AND revoked_at IS NULL`,
+      [userId],
+    );
+  }
+
+  async findSupervisorsWithPin(options?: {
+    supervisorUsername?: string;
+    branchIds?: string[];
+  }): Promise<SupervisorPinRecord[]> {
+    const params: unknown[] = [];
+    const conditions: string[] = [
+      'u.is_active = TRUE',
+      'u.deleted_at IS NULL',
+      'u.supervisor_pin_hash IS NOT NULL',
+      "p.code IN ('pos:sale:void', 'pos:discount:apply')",
+    ];
+
+    if (options?.supervisorUsername) {
+      params.push(options.supervisorUsername.trim());
+      conditions.push(`(LOWER(u.username) = LOWER($${params.length}) OR LOWER(u.email) = LOWER($${params.length}))`);
+    }
+
+    if (options?.branchIds && options.branchIds.length > 0) {
+      params.push(options.branchIds);
+      conditions.push(`(ur.branch_id IS NULL OR ur.branch_id = ANY($${params.length}::uuid[]))`);
+    }
+
+    const res = await this.db.query<SupervisorPinRecord>(
+      `SELECT DISTINCT u.id, u.username, u.full_name, u.supervisor_pin_hash,
+              COALESCE(u.pin_failed_count, 0) AS pin_failed_count,
+              u.pin_locked_until
        FROM users u
        JOIN user_roles ur ON ur.user_id = u.id
        JOIN role_permissions rp ON rp.role_id = ur.role_id
        JOIN permissions p ON p.id = rp.permission_id
-       WHERE u.is_active = TRUE
-         AND u.deleted_at IS NULL
-         AND u.supervisor_pin_hash IS NOT NULL
-         AND p.code IN ('pos:sale:void', 'pos:discount:apply')`,
+       WHERE ${conditions.join(' AND ')}
+       LIMIT 15`,
+      params,
     );
     return res.rows;
+  }
+
+  async recordFailedSupervisorPin(userId: string, lockMinutes: number, maxAttempts: number): Promise<void> {
+    await this.db.query(
+      `UPDATE users
+       SET pin_failed_count = COALESCE(pin_failed_count, 0) + 1,
+           pin_locked_until = CASE
+             WHEN COALESCE(pin_failed_count, 0) + 1 >= $2 THEN NOW() + ($3 || ' minutes')::interval
+             ELSE pin_locked_until
+           END
+       WHERE id = $1`,
+      [userId, maxAttempts, lockMinutes],
+    );
+  }
+
+  async resetSupervisorPinFailures(userId: string): Promise<void> {
+    await this.db.query(
+      `UPDATE users SET pin_failed_count = 0, pin_locked_until = NULL WHERE id = $1`,
+      [userId],
+    );
   }
 }

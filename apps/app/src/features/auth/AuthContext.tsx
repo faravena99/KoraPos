@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useState } from 'react';
+import React, { createContext, useContext, useEffect, useState } from 'react';
 import { Platform } from 'react-native';
 import { bffClient } from '../../shared/api/bffClient';
 import { useAppleTheme, UserPreferencesState } from '../../shared/theme/ThemeProvider';
@@ -24,6 +24,16 @@ interface AuthContextValue {
 
 const AuthContext = createContext<AuthContextValue | null>(null);
 
+async function readNativeToken(key: string): Promise<string | null> {
+  if (Platform.OS === 'web') return null;
+  try {
+    const SecureStore = await import('expo-secure-store');
+    return await SecureStore.getItemAsync(key);
+  } catch {
+    return null;
+  }
+}
+
 async function saveNativeToken(key: string, value: string | null) {
   if (Platform.OS === 'web') return;
   try {
@@ -40,12 +50,27 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [loading, setLoading] = useState(false);
   const { applyPreferences } = useAppleTheme();
 
+  useEffect(() => {
+    bffClient.configureSessionHandlers({
+      getNativeRefreshToken: () => readNativeToken('refresh_token'),
+      onTokenRefreshed: async ({ accessToken, refreshToken }) => {
+        await saveNativeToken('access_token', accessToken);
+        if (refreshToken) {
+          await saveNativeToken('refresh_token', refreshToken);
+        }
+      },
+      onSessionExpired: () => {
+        setUser(null);
+      },
+    });
+  }, []);
+
   const login = async (identifier: string, password: string) => {
     setLoading(true);
     try {
       const res = await bffClient.request<{
         accessToken: string;
-        refreshToken: string;
+        refreshToken?: string;
         user: SessionUser;
       }>('/auth/login', {
         method: 'POST',
@@ -54,7 +79,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
       bffClient.setAccessToken(res.accessToken);
       await saveNativeToken('access_token', res.accessToken);
-      await saveNativeToken('refresh_token', res.refreshToken);
+      if (res.refreshToken) {
+        await saveNativeToken('refresh_token', res.refreshToken);
+      }
 
       if (res.user.preferences) {
         applyPreferences(res.user.preferences);
@@ -67,7 +94,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const logout = async () => {
     try {
-      await bffClient.request('/auth/logout', { method: 'POST', body: {} });
+      const nativeRefresh = await readNativeToken('refresh_token');
+      await bffClient.request('/auth/logout', {
+        method: 'POST',
+        body: nativeRefresh ? { refreshToken: nativeRefresh } : {},
+      });
     } catch {
       // Ignore network errors on logout
     }
