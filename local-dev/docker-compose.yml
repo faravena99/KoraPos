@@ -1,12 +1,14 @@
+name: kora-pos
+
 services:
   postgres:
     image: postgres:16-alpine
-    container_name: itdigital-postgres
+    container_name: kora-pos-postgres
     restart: unless-stopped
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-pos_platform}
       POSTGRES_USER: ${POSTGRES_USER:-pos_admin}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-pos_local_secret_2026}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in local-dev/.env}
       TZ: America/Santiago
     ports:
       - "${POSTGRES_PORT:-5432}:5432"
@@ -19,31 +21,32 @@ services:
       timeout: 5s
       retries: 10
     networks:
-      - pos_net
+      - kora_pos_net
 
   redis:
     image: redis:7-alpine
-    container_name: itdigital-redis
+    container_name: kora-pos-redis
     restart: unless-stopped
-    command: redis-server --appendonly yes --requirepass ${REDIS_PASSWORD:-redis_local_secret_2026}
+    command: redis-server --appendonly yes --requirepass ${REDIS_PASSWORD:?Set REDIS_PASSWORD in local-dev/.env}
     ports:
       - "${REDIS_PORT:-6379}:6379"
     volumes:
       - redis_data:/data
     healthcheck:
-      test: ["CMD", "redis-cli", "-a", "${REDIS_PASSWORD:-redis_local_secret_2026}", "ping"]
+      test: ["CMD", "redis-cli", "-a", "${REDIS_PASSWORD:?Set REDIS_PASSWORD in local-dev/.env}", "ping"]
       interval: 5s
       timeout: 5s
       retries: 10
     networks:
-      - pos_net
+      - kora_pos_net
 
   bff:
     build:
       context: ..
       dockerfile: apps/bff/Dockerfile
       target: development
-    container_name: itdigital-bff
+    image: kora-pos-bff:dev
+    container_name: kora-pos-bff
     restart: unless-stopped
     env_file:
       - .env
@@ -51,10 +54,10 @@ services:
       NODE_ENV: development
       ALLOW_DEMO_SEED: "true"
       PORT: 3001
-      DATABASE_URL: postgresql://${POSTGRES_USER:-pos_admin}:${POSTGRES_PASSWORD:-pos_local_secret_2026}@postgres:5432/${POSTGRES_DB:-pos_platform}?schema=public
+      DATABASE_URL: postgresql://${POSTGRES_USER:-pos_admin}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in local-dev/.env}@postgres:5432/${POSTGRES_DB:-pos_platform}?schema=public
       REDIS_HOST: redis
       REDIS_PORT: 6379
-      REDIS_PASSWORD: ${REDIS_PASSWORD:-redis_local_secret_2026}
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?Set REDIS_PASSWORD in local-dev/.env}
     ports:
       - "${BFF_PORT:-3001}:3001"
     volumes:
@@ -65,11 +68,11 @@ services:
       redis:
         condition: service_healthy
     networks:
-      - pos_net
+      - kora_pos_net
 
   adminer:
     image: adminer:4
-    container_name: itdigital-adminer
+    container_name: kora-pos-adminer
     restart: unless-stopped
     profiles: ["tools"]
     ports:
@@ -77,12 +80,12 @@ services:
     depends_on:
       - postgres
     networks:
-      - pos_net
+      - kora_pos_net
 
 volumes:
   pg_data:
   redis_data:
 
 networks:
-  pos_net:
+  kora_pos_net:
     driver: bridge

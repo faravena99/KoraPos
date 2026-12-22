@@ -1,0 +1,77 @@
+name: Security & Quality Gate
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  secret-and-sast-guardrails:
+    name: Secret Scanning & Static Guardrails
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Run Gitleaks Secret Scanner
+        uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Verify no real .env files are tracked in Git
+        run: |
+          if git ls-files | grep -E '(^|/)\.env($|\.)' | grep -v '\.env\.example$'; then
+            echo "ERROR: Tracked .env file detected in repository!"
+            exit 1
+          fi
+
+      - name: Verify no unverified jwt.decode() calls in BFF
+        run: |
+          if grep -rn "decode(" apps/bff/src/; then
+            echo "ERROR: jwt.decode() without cryptographic verification is forbidden!"
+            exit 1
+          fi
+
+      - name: Verify no hardcoded fallback passwords or API keys in source
+        run: |
+          if grep -rniE "pos_local_secret|redis_local_secret|Admin123!|Super123!|Cajero123!|Bodega123!|local_dev_access_secret" apps/bff/src/ apps/app/src/ local-dev/docker-compose.yml; then
+            echo "ERROR: Hardcoded credential/secret literal detected in source code!"
+            exit 1
+          fi
+
+  bff-verify:
+    name: BFF Typecheck, Build, Security Tests & Audit
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck --workspace=apps/bff
+      - run: npm run build --workspace=apps/bff
+      - run: npm run test --workspace=apps/bff
+      - name: Production Dependency Audit (BFF)
+        run: |
+          npm ci --omit=dev --workspace=apps/bff
+          npm audit --omit=dev --audit-level=high --workspace=apps/bff
+
+  web-verify:
+    name: Web App Typecheck & Static Bundle
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck --workspace=apps/app
+      - run: EXPO_NO_TELEMETRY=1 npm run build:web --workspace=apps/app

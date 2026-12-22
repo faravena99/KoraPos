@@ -52,6 +52,16 @@ describe('Kora POS Security & Integrity Hardening', () => {
       process.env.JWT_ACCESS_SECRET = 'super_secure_prod_secret_key_with_more_than_32_bytes_2026';
       expect(getJwtAccessSecret()).toBe(process.env.JWT_ACCESS_SECRET);
     });
+
+    it('generates an ephemeral random secret in development without hardcoded literals', () => {
+      process.env.NODE_ENV = 'test';
+      delete process.env.JWT_ACCESS_SECRET;
+      const first = getJwtAccessSecret();
+      const second = getJwtAccessSecret();
+      expect(first).toHaveLength(64);
+      expect(first).toBe(second);
+      expect(first).not.toContain('local_dev');
+    });
   });
 
   describe('Branch Isolation (A-02)', () => {

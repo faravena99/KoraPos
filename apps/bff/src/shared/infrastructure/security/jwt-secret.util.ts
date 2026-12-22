@@ -1,12 +1,13 @@
 import { Logger } from '@nestjs/common';
+import { randomBytes } from 'crypto';
 
 const logger = new Logger('JwtSecret');
-const DEV_FALLBACK_SECRET = 'local_dev_access_secret_key_min_32_chars_itdigital_2026';
-let warnedDevFallback = false;
+let ephemeralDevSecret: string | null = null;
 
 /**
- * Returns the JWT access secret.
- * In production, fails fast if missing or shorter than 32 characters.
+ * Returns the JWT access secret from environment variables.
+ * - In production: fails fast if JWT_ACCESS_SECRET is missing or shorter than 32 characters.
+ * - In development/test: generates an ephemeral in-memory random key per process (zero hardcoded literals).
  */
 export function getJwtAccessSecret(): string {
   const secret = process.env.JWT_ACCESS_SECRET?.trim();
@@ -22,9 +23,12 @@ export function getJwtAccessSecret(): string {
     );
   }
 
-  if (!warnedDevFallback) {
-    logger.warn('JWT_ACCESS_SECRET not set (or < 32 chars); using development-only fallback secret.');
-    warnedDevFallback = true;
+  if (!ephemeralDevSecret) {
+    ephemeralDevSecret = randomBytes(32).toString('hex');
+    logger.warn(
+      'JWT_ACCESS_SECRET not set (or < 32 chars); generated an ephemeral random secret for this local process.',
+    );
   }
-  return secret || DEV_FALLBACK_SECRET;
+
+  return secret && secret.length >= 16 ? secret : ephemeralDevSecret;
 }

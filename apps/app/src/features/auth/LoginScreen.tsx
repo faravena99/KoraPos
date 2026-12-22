@@ -6,22 +6,23 @@ import { BRAND_NAME, BRAND_TAGLINE } from '../../shared/theme/tokens';
 import { AppleButton, AppleCard, AppleInput, AppleText, IconName } from '../../shared/ui/AppleComponents';
 import { useAuth } from './AuthContext';
 
-const SHOW_DEMO_PROFILES =
+const SHOW_QUICK_USERNAMES =
   process.env.EXPO_PUBLIC_DEMO_MODE === 'true' || (typeof __DEV__ !== 'undefined' && __DEV__);
 
-const DEMO_ACCOUNTS: Array<{ label: string; user: string; pass: string; icon: IconName }> = SHOW_DEMO_PROFILES
+// Zero hardcoded passwords in frontend source code: dev shortcuts fill username only
+const QUICK_PROFILES: Array<{ label: string; user: string; icon: IconName }> = SHOW_QUICK_USERNAMES
   ? [
-      { label: 'Admin', user: 'admin', pass: 'Admin123!', icon: 'shield-checkmark-outline' },
-      { label: 'Cajero', user: 'cajero1', pass: 'Cajero123!', icon: 'storefront-outline' },
-      { label: 'Bodega', user: 'bodega1', pass: 'Bodega123!', icon: 'cube-outline' },
+      { label: 'Admin', user: 'admin', icon: 'shield-checkmark-outline' },
+      { label: 'Cajero', user: 'cajero1', icon: 'storefront-outline' },
+      { label: 'Bodega', user: 'bodega1', icon: 'cube-outline' },
     ]
   : [];
 
 export const LoginScreen: React.FC = () => {
   const { colors } = useAppleTheme();
   const { login, loading } = useAuth();
-  const [identifier, setIdentifier] = useState(SHOW_DEMO_PROFILES ? 'admin' : '');
-  const [password, setPassword] = useState(SHOW_DEMO_PROFILES ? 'Admin123!' : '');
+  const [identifier, setIdentifier] = useState('');
+  const [password, setPassword] = useState('');
   const [error, setError] = useState<string | null>(null);
 
   const handleLogin = async () => {
@@ -93,21 +94,18 @@ export const LoginScreen: React.FC = () => {
             />
           </AppleCard>
 
-          {SHOW_DEMO_PROFILES && DEMO_ACCOUNTS.length > 0 ? (
+          {SHOW_QUICK_USERNAMES && QUICK_PROFILES.length > 0 ? (
             <View style={{ marginTop: 22, gap: 10 }}>
               <AppleText size={12} weight="600" muted style={{ textAlign: 'center' }}>
-                Perfiles de demostración (solo desarrollo)
+                Accesos rápidos de usuario (desarrollo)
               </AppleText>
               <View style={styles.demoRow}>
-                {DEMO_ACCOUNTS.map((acc) => {
+                {QUICK_PROFILES.map((acc) => {
                   const selected = identifier === acc.user;
                   return (
                     <Pressable
                       key={acc.user}
-                      onPress={() => {
-                        setIdentifier(acc.user);
-                        setPassword(acc.pass);
-                      }}
+                      onPress={() => setIdentifier(acc.user)}
                       style={[
                         styles.demoPill,
                         {

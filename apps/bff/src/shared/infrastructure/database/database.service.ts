@@ -11,12 +11,12 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
 
   constructor(private readonly passwordHasher: PasswordHasherService) {
     const isProd = process.env.NODE_ENV === 'production';
-    const connectionString =
-      process.env.DATABASE_URL ||
-      (!isProd ? 'postgresql://pos_admin:pos_local_secret_2026@localhost:5432/pos_platform?schema=public' : '');
+    const connectionString = process.env.DATABASE_URL?.trim();
 
     if (!connectionString) {
-      throw new Error('FATAL: DATABASE_URL is required in production');
+      throw new Error(
+        'FATAL SECURITY ERROR: DATABASE_URL must be configured via environment variables (no hardcoded credentials).',
+      );
     }
 
     const useSsl = isProd && !connectionString.includes('localhost') && !connectionString.includes('127.0.0.1');
@@ -134,10 +134,9 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
   }
 
   /**
-   * Seeds initial users safely:
-   * - In production: NEVER seeds weak demo passwords unless ALLOW_DEMO_SEED=true is explicitly opted in.
-   *   Supports INITIAL_ADMIN_EMAIL + INITIAL_ADMIN_PASSWORD for secure first-time production bootstrap.
-   * - In development: seeds demo accounts automatically when users table is empty.
+   * Bootstraps initial accounts strictly from environment variables (zero hardcoded passwords in source code):
+   * - Production / Staging / Local: set INITIAL_ADMIN_EMAIL + INITIAL_ADMIN_PASSWORD (and optional INITIAL_ADMIN_PIN).
+   * - Local demo multi-role seed: set ALLOW_DEMO_SEED=true + DEMO_SEED_PASSWORD (and optional DEMO_SEED_PIN) in .env.
    */
   private async ensureInitialUsersSeeded(): Promise<void> {
     const countRes = await this.pool.query<{ count: string }>('SELECT COUNT(*)::text AS count FROM users');
@@ -184,37 +183,39 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
       return;
     }
 
-    const allowDemoSeed = process.env.ALLOW_DEMO_SEED === 'true' || !isProd;
+    const demoSeedPassword = process.env.DEMO_SEED_PASSWORD?.trim();
+    const allowDemoSeed = !isProd && process.env.ALLOW_DEMO_SEED === 'true' && Boolean(demoSeedPassword);
     if (!allowDemoSeed) {
       this.logger.warn(
-        'No users found in production DB and ALLOW_DEMO_SEED is not enabled. Set INITIAL_ADMIN_EMAIL & INITIAL_ADMIN_PASSWORD to bootstrap the first admin.',
+        'No users found in DB. Set INITIAL_ADMIN_EMAIL + INITIAL_ADMIN_PASSWORD (or ALLOW_DEMO_SEED=true + DEMO_SEED_PASSWORD in local .env) to bootstrap accounts.',
       );
       return;
     }
 
-    this.logger.warn('Seeding demo platform users (development / ALLOW_DEMO_SEED=true only)...');
+    const demoPin = process.env.DEMO_SEED_PIN?.trim() || null;
+    this.logger.warn('Seeding local development demo users from DEMO_SEED_PASSWORD environment variable...');
     const demoUsers = [
       {
         email: 'admin@bazar.cl',
         username: 'admin',
         fullName: 'Administrador General',
-        password: 'Admin123!',
-        pin: '1234',
+        password: process.env.DEMO_ADMIN_PASSWORD?.trim() || demoSeedPassword!,
+        pin: demoPin,
         roleCode: 'SUPER_ADMIN',
       },
       {
         email: 'supervisor@bazar.cl',
         username: 'supervisor',
         fullName: 'Camila Rojas (Supervisor)',
-        password: 'Super123!',
-        pin: '4321',
+        password: process.env.DEMO_SUPERVISOR_PASSWORD?.trim() || demoSeedPassword!,
+        pin: demoPin,
         roleCode: 'SUPERVISOR',
       },
       {
         email: 'cajero@bazar.cl',
         username: 'cajero1',
         fullName: 'Matías Soto (Cajero)',
-        password: 'Cajero123!',
+        password: process.env.DEMO_CASHIER_PASSWORD?.trim() || demoSeedPassword!,
         pin: null,
         roleCode: 'CASHIER',
       },
@@ -222,7 +223,7 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
         email: 'bodega@bazar.cl',
         username: 'bodega1',
         fullName: 'Diego Muñoz (Bodeguero)',
-        password: 'Bodega123!',
+        password: process.env.DEMO_WAREHOUSE_PASSWORD?.trim() || demoSeedPassword!,
         pin: null,
         roleCode: 'WAREHOUSE_OPERATOR',
       },
@@ -260,6 +261,6 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
       }
     });
 
-    this.logger.log('Default demo users seeded successfully.');
+    this.logger.log('Local development demo users seeded successfully.');
   }
 }
