@@ -24,18 +24,7 @@ export class OutboxRelayService implements OnModuleInit, OnModuleDestroy {
   ) {}
 
   onModuleInit(): void {
-    // Register built-in idempotent consumers (demonstrating decoupled EDA architecture)
-    this.eventBus.subscribe({
-      name: 'billing-dte-consumer',
-      topic: EVENT_TOPICS.SALE_COMPLETED,
-      handle: async (event) => {
-        if (event.payload?.simulateBillingFailure) {
-          throw new Error('Simulated SII / Billing provider timeout (DLQ verification)');
-        }
-        this.logger.debug(`[billing-dte-consumer] Processed sale ${event.payload?.receiptNumber}`);
-      },
-    });
-
+    // Register stock alert consumer (billing-dte-consumer is registered by IntegrationsModule)
     this.eventBus.subscribe({
       name: 'stock-alert-consumer',
       topic: EVENT_TOPICS.STOCK_CHANGED,

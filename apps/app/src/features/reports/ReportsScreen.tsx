@@ -1,6 +1,6 @@
 import { Ionicons } from '@expo/vector-icons';
 import React, { useEffect, useState } from 'react';
-import { ScrollView, StyleSheet, View } from 'react-native';
+import { Linking, Platform, ScrollView, StyleSheet, View } from 'react-native';
 import { bffClient, formatCLP } from '../../shared/api/bffClient';
 import { useAppleTheme } from '../../shared/theme/ThemeProvider';
 import {
@@ -50,6 +50,28 @@ interface DlqItem {
   createdAt: string;
 }
 
+interface DteDocumentRow {
+  id: string;
+  documentType: string;
+  folio: number;
+  provider: string;
+  status: string;
+  trackId: string;
+  receiptNumber: string;
+  totalAmount: number;
+  issuedAt: string;
+}
+
+interface DailyOwnerSummary {
+  date: string;
+  todaySales: number;
+  salesCount: number;
+  grossProfit: number;
+  dteIssuedToday: number;
+  messageText: string;
+  whatsappUrl: string;
+}
+
 export const ReportsScreen: React.FC = () => {
   const { colors } = useAppleTheme();
   const { hasPermission } = useAuth();
@@ -58,14 +80,28 @@ export const ReportsScreen: React.FC = () => {
 
   const [data, setData] = useState<DashboardData | null>(null);
   const [dlq, setDlq] = useState<DlqItem[]>([]);
+  const [dteDocs, setDteDocs] = useState<DteDocumentRow[]>([]);
+  const [dteProvider, setDteProvider] = useState<string>('SANDBOX');
+  const [dailySummary, setDailySummary] = useState<DailyOwnerSummary | null>(null);
   const [loading, setLoading] = useState(false);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
 
   const loadAll = async () => {
     setLoading(true);
     try {
-      const dash = await bffClient.request<DashboardData>('/reports/dashboard');
+      const [dash, dteRes, summaryRes] = await Promise.all([
+        bffClient.request<DashboardData>('/reports/dashboard'),
+        bffClient.request<{ provider: string; items: DteDocumentRow[] }>('/integrations/dte?limit=12').catch(() => null),
+        bffClient.request<DailyOwnerSummary>('/integrations/daily-summary').catch(() => null),
+      ]);
       setData(dash);
+      if (dteRes) {
+        setDteProvider(dteRes.provider);
+        setDteDocs(dteRes.items);
+      }
+      if (summaryRes) {
+        setDailySummary(summaryRes);
+      }
       if (canSeeAudit) {
         const dlqRes = await bffClient.request<{ items: DlqItem[] }>('/events/dlq');
         setDlq(dlqRes.items);
@@ -74,6 +110,27 @@ export const ReportsScreen: React.FC = () => {
       setStatusMsg((e as Error).message);
     } finally {
       setLoading(false);
+    }
+  };
+
+  const handleCopySummary = async () => {
+    if (!dailySummary) return;
+    try {
+      if (Platform.OS === 'web' && typeof navigator !== 'undefined' && navigator.clipboard) {
+        await navigator.clipboard.writeText(dailySummary.messageText);
+        setStatusMsg('Resumen diario copiado al portapapeles.');
+      }
+    } catch {
+      setStatusMsg('No se pudo copiar automáticamente.');
+    }
+  };
+
+  const handleOpenWhatsApp = async () => {
+    if (!dailySummary) return;
+    if (Platform.OS === 'web' && typeof window !== 'undefined') {
+      window.open(dailySummary.whatsappUrl, '_blank', 'noopener,noreferrer');
+    } else {
+      await Linking.openURL(dailySummary.whatsappUrl);
     }
   };
 
@@ -212,6 +269,83 @@ export const ReportsScreen: React.FC = () => {
         </AppleCard>
       </View>
 
+      {/* Phase 3: Daily Owner WhatsApp Digest & SII Electronic Boleta DTE Panel */}
+      <View style={[styles.twoCol, { marginTop: 16 }]}>
+        {dailySummary ? (
+          <AppleCard style={{ flex: 1, minWidth: 310, gap: 12 }}>
+            <View style={styles.rowBetween}>
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                <Ionicons name="logo-whatsapp" size={20} color={colors.success} />
+                <AppleText size={16} weight="700">
+                  Resumen Diario WhatsApp ({dailySummary.date})
+                </AppleText>
+              </View>
+              <AppleBadge label="Para el Dueño" tone="success" />
+            </View>
+            <View style={[styles.summaryPreview, { backgroundColor: colors.surfaceSecondary }]}>
+              <AppleText size={12} style={{ lineHeight: 18 }}>
+                {dailySummary.messageText}
+              </AppleText>
+            </View>
+            <View style={{ flexDirection: 'row', gap: 8, flexWrap: 'wrap' }}>
+              <AppleButton
+                label="Enviar por WhatsApp"
+                icon="logo-whatsapp"
+                variant="success"
+                size="sm"
+                onPress={handleOpenWhatsApp}
+              />
+              <AppleButton
+                label="Copiar Texto"
+                icon="copy-outline"
+                variant="secondary"
+                size="sm"
+                onPress={handleCopySummary}
+              />
+            </View>
+          </AppleCard>
+        ) : null}
+
+        <AppleCard style={{ flex: 1.2, minWidth: 320, gap: 10 }}>
+          <View style={styles.rowBetween}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+              <Ionicons name="document-lock-outline" size={19} color={colors.accent} />
+              <AppleText size={16} weight="700">
+                Boletas Electrónicas SII (DTE 39)
+              </AppleText>
+            </View>
+            <AppleBadge label={`Motor: ${dteProvider}`} tone="accent" />
+          </View>
+          <AppleText size={12} muted>
+            Emitidas automáticamente vía Transactional Outbox sin frenar la caja (tolerante a caídas del SII con DLQ).
+          </AppleText>
+          {dteDocs.length === 0 ? (
+            <AppleText size={13} muted style={{ paddingVertical: 8 }}>
+              Aún no hay boletas DTE emitidas. Realiza una venta en Caja para ver la emisión automática.
+            </AppleText>
+          ) : (
+            dteDocs.map((doc) => (
+              <View key={doc.id} style={[styles.listRow, { borderBottomColor: colors.borderSubtle }]}>
+                <View style={{ flex: 1 }}>
+                  <AppleText size={13} weight="700" tabular>
+                    Folio SII #{doc.folio} · {doc.receiptNumber}
+                  </AppleText>
+                  <AppleText size={11} muted>
+                    Track: {doc.trackId}
+                  </AppleText>
+                </View>
+                <View style={{ alignItems: 'flex-end', gap: 3 }}>
+                  <AppleText size={13} weight="700" tabular>
+                    {formatCLP(doc.totalAmount)}
+                  </AppleText>
+                  <AppleBadge label={doc.status} tone="success" />
+                </View>
+              </View>
+            ))
+          )}
+        </AppleCard>
+      </View>
+
       {/* EDA Outbox + Pub/Sub + DLQ Monitor */}
       {canSeeAudit && data?.eda ? (
         <AppleCard style={{ gap: 14, marginTop: 16 }}>
@@ -320,4 +454,5 @@ const styles = StyleSheet.create({
   },
   edaStrip: { flexDirection: 'row', flexWrap: 'wrap', gap: 10 },
   edaPill: { flex: 1, minWidth: 140, padding: 12, borderRadius: 12, gap: 4 },
+  summaryPreview: { padding: 12, borderRadius: 12 },
 });
