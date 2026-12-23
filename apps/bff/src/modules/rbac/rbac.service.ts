@@ -4,12 +4,14 @@ import {
   ForbiddenException,
   Injectable,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import { DatabaseService } from '../../shared/infrastructure/database/database.service';
 import { AuthenticatedUser } from '../../shared/infrastructure/security/auth-types';
 import { assertBranchAccess, isSuperAdmin } from '../../shared/infrastructure/security/branch-access.util';
 import { PasswordHasherService } from '../../shared/infrastructure/security/password-hasher.service';
 import { AuditService } from '../audit/audit.service';
+import { DEFAULT_TENANT_ID, TenantsService } from '../tenants/tenants.service';
 import { AssignRoleDto, CreateUserDto } from './rbac.dto';
 
 @Injectable()
@@ -18,6 +20,7 @@ export class RbacService {
     private readonly db: DatabaseService,
     private readonly passwordHasher: PasswordHasherService,
     private readonly audit: AuditService,
+    @Optional() private readonly tenants?: TenantsService,
   ) {}
 
   async listUsers(actor: AuthenticatedUser) {
@@ -117,9 +120,13 @@ export class RbacService {
   }
 
   async createUser(dto: CreateUserDto, actor: AuthenticatedUser) {
+    const tenantId = actor.tenantId || DEFAULT_TENANT_ID;
     const branchId = dto.branchId || actor.branchIds[0] || '11111111-1111-4111-8111-111111111101';
     assertBranchAccess(actor, branchId);
     const roleId = await this.assertCanAssignRole(actor, dto.roleCode);
+    if (this.tenants) {
+      await this.tenants.assertUserQuota(tenantId);
+    }
 
     const passwordHash = await this.passwordHasher.hash(dto.password);
     const pinHash = dto.supervisorPin ? await this.passwordHasher.hash(dto.supervisorPin) : null;

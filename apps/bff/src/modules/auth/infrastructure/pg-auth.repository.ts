@@ -14,7 +14,7 @@ export class PgAuthRepository implements AuthRepositoryPort {
 
   async findUserByIdentifier(identifier: string): Promise<UserAuthRecord | null> {
     const res = await this.db.query<UserAuthRecord>(
-      `SELECT id, email, username, full_name, password_hash, supervisor_pin_hash,
+      `SELECT id, tenant_id, email, username, full_name, password_hash, supervisor_pin_hash,
               is_active, failed_login_count, locked_until,
               COALESCE(token_version, 1) AS token_version,
               COALESCE(pin_failed_count, 0) AS pin_failed_count,
@@ -29,7 +29,7 @@ export class PgAuthRepository implements AuthRepositoryPort {
 
   async findUserById(userId: string): Promise<UserAuthRecord | null> {
     const res = await this.db.query<UserAuthRecord>(
-      `SELECT id, email, username, full_name, password_hash, supervisor_pin_hash,
+      `SELECT id, tenant_id, email, username, full_name, password_hash, supervisor_pin_hash,
               is_active, failed_login_count, locked_until,
               COALESCE(token_version, 1) AS token_version,
               COALESCE(pin_failed_count, 0) AS pin_failed_count,

@@ -62,6 +62,10 @@ export const GuidedReceivingModal: React.FC<{
 
   // Express Add for unknown barcode
   const [unknownCode, setUnknownCode] = useState<string | null>(null);
+  const [masterMatchBrand, setMasterMatchBrand] = useState<string | null>(null);
+  const [quickCategoryId, setQuickCategoryId] = useState<string | null>(null);
+  const [quickUnitId, setQuickUnitId] = useState<string | null>(null);
+  const [quickCost, setQuickCost] = useState<number | null>(null);
   const [quickName, setQuickName] = useState('');
   const [quickPrice, setQuickPrice] = useState('');
   const [quickQty, setQuickQty] = useState('12');
@@ -138,13 +142,44 @@ export const GuidedReceivingModal: React.FC<{
         return;
       }
     } catch {
-      // Friendly "New Product Detected" fork instead of scary error
-      playPosBeep('error', prefs.soundEffects);
+      // Friendly "New Product Detected" fork + Chilean Master EAN-13 Catalog auto-complete
       setActiveProduct(null);
       setUnknownCode(code);
+      setMasterMatchBrand(null);
+      setQuickCategoryId(null);
+      setQuickUnitId(null);
+      setQuickCost(null);
       setQuickName('');
       setQuickPrice('');
       setQuickQty('12');
+
+      try {
+        const masterRes = await bffClient.request<{
+          found: boolean;
+          suggestion: {
+            name: string;
+            brandName?: string | null;
+            categoryId?: string | null;
+            unitId?: string | null;
+            suggestedPrice: number;
+            suggestedCost: number;
+          } | null;
+        }>(`/catalog/master-lookup/${encodeURIComponent(code)}`);
+
+        if (masterRes.found && masterRes.suggestion) {
+          playPosBeep('scan', prefs.soundEffects);
+          setQuickName(masterRes.suggestion.name);
+          setQuickPrice(String(Math.round(masterRes.suggestion.suggestedPrice)));
+          setMasterMatchBrand(masterRes.suggestion.brandName || 'Catálogo Chile');
+          setQuickCategoryId(masterRes.suggestion.categoryId || null);
+          setQuickUnitId(masterRes.suggestion.unitId || null);
+          setQuickCost(masterRes.suggestion.suggestedCost || null);
+        } else {
+          playPosBeep('error', prefs.soundEffects);
+        }
+      } catch {
+        playPosBeep('error', prefs.soundEffects);
+      }
     }
   };
 
@@ -210,11 +245,11 @@ export const GuidedReceivingModal: React.FC<{
           body: {
             sku: cleanSku,
             name: quickName.trim(),
-            categoryId: defaultCategoryId,
-            unitId: defaultUnitId,
+            categoryId: quickCategoryId || defaultCategoryId,
+            unitId: quickUnitId || defaultUnitId,
             taxRateId: defaultTaxRateId,
             basePrice: Number(quickPrice),
-            costPrice: Math.round(Number(quickPrice) * 0.65),
+            costPrice: quickCost ?? Math.round(Number(quickPrice) * 0.65),
             minStock: 5,
             primaryCode: unknownCode,
             primaryCodeType: unknownCode.startsWith('QR') ? 'QR' : 'EAN13',
@@ -424,13 +459,24 @@ export const GuidedReceivingModal: React.FC<{
                   {unknownCode ? (
                     <View style={[styles.stepBox, { backgroundColor: colors.accentSoft }]}>
                       <View style={styles.rowBetween}>
-                        <AppleBadge label={`Producto nuevo: ${unknownCode}`} tone="accent" icon="sparkles-outline" />
+                        <View style={{ flexDirection: 'row', gap: 6, flexWrap: 'wrap', flex: 1 }}>
+                          <AppleBadge label={`Producto nuevo: ${unknownCode}`} tone="accent" icon="sparkles-outline" />
+                          {masterMatchBrand ? (
+                            <AppleBadge
+                              label={`Autocompletado · ${masterMatchBrand}`}
+                              tone="success"
+                              icon="checkmark-circle-outline"
+                            />
+                          ) : null}
+                        </View>
                         <Pressable onPress={() => setUnknownCode(null)}>
                           <AppleText size={12} weight="600" color={colors.accent}>Cancelar</AppleText>
                         </Pressable>
                       </View>
                       <AppleText size={13} muted>
-                        No estaba registrado todavía. Créalo en 10 segundos y súmalo a tu recepción:
+                        {masterMatchBrand
+                          ? '¡Encontrado en el Catálogo Maestro Chile! Verifica el precio y súmalo en 1 clic:'
+                          : 'No estaba registrado todavía. Créalo en 10 segundos y súmalo a tu recepción:'}
                       </AppleText>
                       <AppleInput
                         label="Nombre del producto"

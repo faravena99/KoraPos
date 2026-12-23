@@ -134,6 +134,16 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
   }
 
   /**
+   * Executes a PostgreSQL ACID transaction with Row-Level Security (RLS) scoped to `tenantId`.
+   */
+  async withTenantTransaction<T>(tenantId: string, fn: (client: PoolClient) => Promise<T>): Promise<T> {
+    return this.withTransaction(async (client) => {
+      await client.query(`SELECT set_config('app.current_tenant_id', $1, true)`, [tenantId]);
+      return fn(client);
+    });
+  }
+
+  /**
    * Bootstraps initial accounts strictly from environment variables (zero hardcoded passwords in source code):
    * - Production / Staging / Local: set INITIAL_ADMIN_EMAIL + INITIAL_ADMIN_PASSWORD (and optional INITIAL_ADMIN_PIN).
    * - Local demo multi-role seed: set ALLOW_DEMO_SEED=true + DEMO_SEED_PASSWORD (and optional DEMO_SEED_PIN) in .env.

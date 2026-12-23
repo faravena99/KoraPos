@@ -193,6 +193,56 @@ export class CatalogService {
     };
   }
 
+  /**
+   * Looks up a factory EAN-13 barcode in the shared Chilean Master Catalog
+   * so new stores can onboard products in 1 scan.
+   */
+  async lookupMasterCatalog(rawEan: string) {
+    const clean = rawEan.trim().slice(0, 32);
+    const res = await this.db.query<{
+      ean_code: string;
+      name: string;
+      brand_name: string | null;
+      category_code: string;
+      unit_code: string;
+      suggested_price: string;
+      suggested_cost: string;
+      image_url: string | null;
+      category_id: string | null;
+      unit_id: string | null;
+    }>(
+      `SELECT m.ean_code, m.name, m.brand_name, m.category_code, m.unit_code,
+              m.suggested_price::text, m.suggested_cost::text, m.image_url,
+              c.id AS category_id, u.id AS unit_id
+       FROM master_catalog_products m
+       LEFT JOIN categories c ON c.code = m.category_code
+       LEFT JOIN units_of_measure u ON u.code = m.unit_code
+       WHERE m.ean_code = $1
+       LIMIT 1`,
+      [clean],
+    );
+
+    const row = res.rows[0];
+    if (!row) {
+      return { found: false, suggestion: null };
+    }
+    return {
+      found: true,
+      suggestion: {
+        eanCode: row.ean_code,
+        name: row.name,
+        brandName: row.brand_name,
+        categoryCode: row.category_code,
+        categoryId: row.category_id,
+        unitCode: row.unit_code,
+        unitId: row.unit_id,
+        suggestedPrice: Number(row.suggested_price),
+        suggestedCost: Number(row.suggested_cost),
+        imageUrl: row.image_url,
+      },
+    };
+  }
+
   async createProduct(dto: CreateProductDto, actorUserId: string) {
     try {
       const created = await this.db.withTransaction(async (client) => {

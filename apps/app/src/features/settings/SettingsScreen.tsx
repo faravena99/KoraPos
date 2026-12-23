@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
-import { ScrollView, StyleSheet, Switch, View } from 'react-native';
-import { bffClient } from '../../shared/api/bffClient';
+import { Pressable, ScrollView, StyleSheet, Switch, View } from 'react-native';
+import { bffClient, formatCLP } from '../../shared/api/bffClient';
 import { useAppleTheme } from '../../shared/theme/ThemeProvider';
 import { FONT_SCALE_PRESETS, ThemeMode } from '../../shared/theme/tokens';
 import {
@@ -29,6 +29,37 @@ interface RoleRow {
   permissions: string[];
 }
 
+interface PlanOverview {
+  tenant: {
+    id: string;
+    name: string;
+    planCode: string;
+    planName: string;
+    planTagline: string;
+    monthlyPriceClp: number;
+    deploymentMode: string;
+    status: string;
+  };
+  usage: {
+    usersUsed: number;
+    maxUsers: number;
+    branchesUsed: number;
+    maxBranches: number;
+    registersUsed: number;
+    maxRegisters: number;
+  };
+  availablePlans: Array<{
+    code: 'LOCAL_PC' | 'BARRIO' | 'PRO' | 'CADENA';
+    name: string;
+    tagline: string;
+    monthlyPriceClp: number;
+    deploymentType: 'LOCAL_PC' | 'CLOUD_HYBRID';
+    maxBranches: number;
+    maxRegisters: number;
+    maxUsers: number;
+  }>;
+}
+
 export const SettingsScreen: React.FC = () => {
   const { colors, prefs, applyPreferences } = useAppleTheme();
   const { user, hasPermission } = useAuth();
@@ -48,8 +79,41 @@ export const SettingsScreen: React.FC = () => {
 
   const canReadUsers = hasPermission('users:read');
   const canManageUsers = hasPermission('users:manage');
+  const canManageSettings = hasPermission('settings:manage');
   const canExportData = hasPermission('reports:read');
   const [exportingKey, setExportingKey] = useState<string | null>(null);
+  const [planOverview, setPlanOverview] = useState<PlanOverview | null>(null);
+  const [updatingPlan, setUpdatingPlan] = useState<string | null>(null);
+
+  const loadTenantPlan = async () => {
+    try {
+      const res = await bffClient.request<PlanOverview>('/tenants/current');
+      setPlanOverview(res);
+    } catch {
+      // ignore if endpoint not ready
+    }
+  };
+
+  useEffect(() => {
+    loadTenantPlan();
+  }, []);
+
+  const handleSelectPlan = async (planCode: 'LOCAL_PC' | 'BARRIO' | 'PRO' | 'CADENA') => {
+    setUpdatingPlan(planCode);
+    setStatusMsg(null);
+    try {
+      const updated = await bffClient.request<PlanOverview>('/tenants/plan', {
+        method: 'PUT',
+        body: { planCode },
+      });
+      setPlanOverview(updated);
+      setStatusMsg(`Plan actualizado a ${updated.tenant.planName} (${formatCLP(updated.tenant.monthlyPriceClp)}/mes).`);
+    } catch (e) {
+      setStatusMsg(`Error al cambiar plan: ${(e as Error).message}`);
+    } finally {
+      setUpdatingPlan(null);
+    }
+  };
 
   const handleExport = async (key: string, endpoint: string, fallbackFile: string, label: string) => {
     setExportingKey(key);
@@ -252,6 +316,90 @@ export const SettingsScreen: React.FC = () => {
           />
         </View>
       </AppleCard>
+
+      {/* Tenant Plan, Quotas & Local PC vs Cloud Mode */}
+      {planOverview ? (
+        <AppleCard style={{ gap: 14, marginBottom: 18 }}>
+          <View style={styles.rowBetween}>
+            <View style={{ flex: 1 }}>
+              <AppleText size={18} weight="600">
+                Plan y Suscripción · {planOverview.tenant.name}
+              </AppleText>
+              <AppleText size={13} muted>
+                {planOverview.tenant.planTagline}
+              </AppleText>
+            </View>
+            <AppleBadge
+              label={`${planOverview.tenant.planName} · ${formatCLP(planOverview.tenant.monthlyPriceClp)}/mes`}
+              tone="accent"
+            />
+          </View>
+
+          <View style={styles.wrapRow}>
+            <AppleBadge
+              label={`Modalidad: ${planOverview.tenant.deploymentMode === 'LOCAL_PC' ? 'Instalación Local PC (Offline)' : 'Nube Híbrida + Respaldo Local'}`}
+              tone={planOverview.tenant.deploymentMode === 'LOCAL_PC' ? 'success' : 'neutral'}
+            />
+            <AppleBadge
+              label={`Usuarios: ${planOverview.usage.usersUsed}/${planOverview.usage.maxUsers}`}
+              tone="neutral"
+            />
+            <AppleBadge
+              label={`Cajas: ${planOverview.usage.registersUsed}/${planOverview.usage.maxRegisters}`}
+              tone="neutral"
+            />
+            <AppleBadge
+              label={`Sucursales: ${planOverview.usage.branchesUsed}/${planOverview.usage.maxBranches}`}
+              tone="neutral"
+            />
+          </View>
+
+          {canManageSettings ? (
+            <View style={{ gap: 8 }}>
+              <AppleText size={12} weight="600" muted>
+                Planes Kora POS para PyMEs y Almacenes (toca para cambiar):
+              </AppleText>
+              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 10 }}>
+                {planOverview.availablePlans.map((p) => {
+                  const active = p.code === planOverview.tenant.planCode;
+                  return (
+                    <Pressable
+                      key={p.code}
+                      disabled={active || Boolean(updatingPlan)}
+                      onPress={() => handleSelectPlan(p.code)}
+                      style={{
+                        flexGrow: 1,
+                        minWidth: 190,
+                        padding: 12,
+                        borderRadius: 12,
+                        borderWidth: active ? 2 : 1,
+                        borderColor: active ? colors.accent : colors.border,
+                        backgroundColor: active ? colors.accentSoft : colors.surfaceSecondary,
+                        gap: 4,
+                      }}
+                    >
+                      <View style={styles.rowBetween}>
+                        <AppleText size={14} weight="700" color={active ? colors.accent : colors.textPrimary}>
+                          {p.name}
+                        </AppleText>
+                        <AppleText size={13} weight="700" color={colors.success} tabular>
+                          {formatCLP(p.monthlyPriceClp)}/m
+                        </AppleText>
+                      </View>
+                      <AppleText size={11} muted>
+                        Hasta {p.maxRegisters} caja(s) · {p.maxUsers} usuarios · {p.maxBranches} sucursal(es)
+                      </AppleText>
+                      <AppleText size={11} color={active ? colors.accent : colors.textSecondary}>
+                        {active ? 'Plan Activo' : updatingPlan === p.code ? 'Actualizando...' : p.tagline}
+                      </AppleText>
+                    </Pressable>
+                  );
+                })}
+              </View>
+            </View>
+          ) : null}
+        </AppleCard>
+      ) : null}
 
       {/* Data Ownership & Local Backups ("Tus Registros Son Tuyos") */}
       {canExportData ? (

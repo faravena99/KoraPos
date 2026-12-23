@@ -13,6 +13,7 @@ import { PosModule } from './modules/pos/pos.module';
 import { RbacModule } from './modules/rbac/rbac.module';
 import { ReportsModule } from './modules/reports/reports.module';
 import { SettingsModule } from './modules/settings/settings.module';
+import { TenantsModule } from './modules/tenants/tenants.module';
 import { DatabaseModule } from './shared/infrastructure/database/database.module';
 import { DatabaseService } from './shared/infrastructure/database/database.service';
 import { getJwtAccessSecret } from './shared/infrastructure/security/jwt-secret.util';
@@ -62,6 +63,7 @@ class HealthController {
     PosModule,
     ReportsModule,
     ExportsModule,
+    TenantsModule,
   ],
   controllers: [HealthController],
   providers: [{ provide: APP_GUARD, useClass: ThrottlerGuard }],

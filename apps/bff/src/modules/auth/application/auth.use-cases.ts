@@ -59,6 +59,7 @@ export class AuthUseCases {
     const { accessToken, refreshToken } = await this.issueTokenPair(
       {
         sub: user.id,
+        tenantId: user.tenant_id || '00000000-0000-4000-8000-000000000001',
         email: user.email,
         username: user.username,
         fullName: user.full_name,
@@ -86,6 +87,7 @@ export class AuthUseCases {
       refreshToken,
       user: {
         id: user.id,
+        tenantId: user.tenant_id || '00000000-0000-4000-8000-000000000001',
         email: user.email,
         username: user.username,
         fullName: user.full_name,
@@ -136,6 +138,7 @@ export class AuthUseCases {
     const { accessToken, refreshToken } = await this.issueTokenPair(
       {
         sub: user.id,
+        tenantId: user.tenant_id || '00000000-0000-4000-8000-000000000001',
         email: user.email,
         username: user.username,
         fullName: user.full_name,
@@ -154,6 +157,7 @@ export class AuthUseCases {
       refreshToken,
       user: {
         id: user.id,
+        tenantId: user.tenant_id || '00000000-0000-4000-8000-000000000001',
         email: user.email,
         username: user.username,
         fullName: user.full_name,

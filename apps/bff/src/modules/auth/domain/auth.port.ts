@@ -1,5 +1,6 @@
 export interface UserAuthRecord {
   id: string;
+  tenant_id?: string;
   email: string;
   username: string;
   full_name: string;

@@ -38,6 +38,12 @@ export class CatalogController {
     return { product: await this.catalogService.scanCode(user, code, warehouseId) };
   }
 
+  @Get('master-lookup/:ean')
+  @RequirePermissions('catalog:read')
+  async lookupMasterEan(@Param('ean') ean: string) {
+    return this.catalogService.lookupMasterCatalog(ean);
+  }
+
   @Post('products')
   @RequirePermissions('catalog:write')
   async createProduct(@Body() dto: CreateProductDto, @CurrentUser() user: AuthenticatedUser) {
