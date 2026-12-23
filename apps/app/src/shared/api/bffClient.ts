@@ -126,6 +126,53 @@ class BffClient {
   }
 
   /**
+   * Downloads an authenticated CSV or JSON backup file cleanly in Web browsers.
+   */
+  async downloadFile(path: string, fallbackFilename: string): Promise<void> {
+    if (Platform.OS !== 'web' || typeof window === 'undefined' || typeof document === 'undefined') {
+      throw new Error('La descarga directa de archivos está disponible en la versión Web / PC.');
+    }
+
+    const execute = () =>
+      fetch(`${BFF_URL}${path}`, {
+        method: 'GET',
+        headers: this.buildHeaders(),
+        credentials: 'include',
+      });
+
+    let res = await execute();
+    if (res.status === 401) {
+      const refreshed = await this.trySilentRefresh();
+      if (refreshed) {
+        res = await execute();
+      } else {
+        this.accessToken = null;
+        this.handlers.onSessionExpired?.();
+        throw new Error('Sesión expirada; inicia sesión nuevamente');
+      }
+    }
+
+    if (!res.ok) {
+      const errData = await res.json().catch(() => ({}));
+      throw new Error(errData?.message || `Error HTTP ${res.status} al exportar registros`);
+    }
+
+    const blob = await res.blob();
+    const disposition = res.headers.get('content-disposition') || '';
+    const match = disposition.match(/filename="?([^"]+)"?/i);
+    const filename = match?.[1] || fallbackFilename;
+
+    const url = window.URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => window.URL.revokeObjectURL(url), 1500);
+  }
+
+  /**
    * Opens an authenticated SSE stream using a short-lived single-use ticket (no long-lived JWT in URL).
    */
   openAuthenticatedEventSource(topics: string[], onEvent: () => void): () => void {

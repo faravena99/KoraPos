@@ -48,6 +48,21 @@ export const SettingsScreen: React.FC = () => {
 
   const canReadUsers = hasPermission('users:read');
   const canManageUsers = hasPermission('users:manage');
+  const canExportData = hasPermission('reports:read');
+  const [exportingKey, setExportingKey] = useState<string | null>(null);
+
+  const handleExport = async (key: string, endpoint: string, fallbackFile: string, label: string) => {
+    setExportingKey(key);
+    setStatusMsg(null);
+    try {
+      await bffClient.downloadFile(endpoint, fallbackFile);
+      setStatusMsg(`${label} descargado correctamente en tu equipo.`);
+    } catch (e) {
+      setStatusMsg(`Error al exportar ${label}: ${(e as Error).message}`);
+    } finally {
+      setExportingKey(null);
+    }
+  };
 
   const loadRbac = async () => {
     if (!canReadUsers) return;
@@ -237,6 +252,60 @@ export const SettingsScreen: React.FC = () => {
           />
         </View>
       </AppleCard>
+
+      {/* Data Ownership & Local Backups ("Tus Registros Son Tuyos") */}
+      {canExportData ? (
+        <AppleCard style={{ gap: 14, marginBottom: 18 }}>
+          <View style={styles.rowBetween}>
+            <View style={{ flex: 1 }}>
+              <AppleText size={18} weight="600">
+                Mis Registros y Respaldos
+              </AppleText>
+              <AppleText size={13} muted>
+                Tus ventas, inventario y arqueos siempre te pertenecen. Descárgalos para tu contador o respaldo local en 1 clic.
+              </AppleText>
+            </View>
+            <AppleBadge label="Tus datos son tuyos" tone="success" />
+          </View>
+
+          <View style={styles.wrapRow}>
+            <AppleButton
+              label="Ventas (Excel/CSV)"
+              icon="receipt-outline"
+              variant="secondary"
+              size="sm"
+              loading={exportingKey === 'sales'}
+              onPress={() => handleExport('sales', '/exports/sales.csv', 'kora-ventas.csv', 'Historial de ventas')}
+            />
+            <AppleButton
+              label="Inventario y Stock (CSV)"
+              icon="cube-outline"
+              variant="secondary"
+              size="sm"
+              loading={exportingKey === 'inventory'}
+              onPress={() => handleExport('inventory', '/exports/inventory.csv', 'kora-inventario.csv', 'Inventario')}
+            />
+            <AppleButton
+              label="Arqueos Z (CSV)"
+              icon="calculator-outline"
+              variant="secondary"
+              size="sm"
+              loading={exportingKey === 'sessions'}
+              onPress={() => handleExport('sessions', '/exports/sessions.csv', 'kora-arqueos.csv', 'Arqueos de caja')}
+            />
+            <AppleButton
+              label="Respaldo Completo (JSON)"
+              icon="cloud-download-outline"
+              variant="primary"
+              size="sm"
+              loading={exportingKey === 'backup'}
+              onPress={() =>
+                handleExport('backup', '/exports/backup.json', 'kora-respaldo-completo.json', 'Respaldo completo')
+              }
+            />
+          </View>
+        </AppleCard>
+      ) : null}
 
       {/* Current User RBAC Profile */}
       <AppleCard style={{ gap: 10, marginBottom: 18 }}>

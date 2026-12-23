@@ -1,7 +1,7 @@
 import { Ionicons } from '@expo/vector-icons';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Image, Modal, Platform, Pressable, ScrollView, StyleSheet, TextInput, useWindowDimensions, View } from 'react-native';
-import { bffClient, BFF_URL, formatCLP } from '../../shared/api/bffClient';
+import { bffClient, formatCLP } from '../../shared/api/bffClient';
 import { useAppleTheme } from '../../shared/theme/ThemeProvider';
 import {
   AppleBadge,
@@ -11,7 +11,15 @@ import {
   AppleSegmentedControl,
   AppleText,
 } from '../../shared/ui/AppleComponents';
+import {
+  enqueueOfflineSale,
+  isLikelyNetworkError,
+  loadOfflineSalesQueue,
+  QueuedOfflineSale,
+  removeOfflineSale,
+} from '../../shared/utils/offlineSaleQueue';
 import { playPosBeep } from '../../shared/utils/posSound';
+import { printThermalReceipt } from '../../shared/utils/thermalPrinter';
 import { QrBarcodeScannerModal } from '../scanner/QrBarcodeScannerModal';
 import {
   BillCounterWidget,
@@ -60,6 +68,7 @@ interface ReceiptData {
   taxAmount: number;
   totalAmount: number;
   changeAmount: number;
+  offlinePending?: boolean;
   items: Array<{ productName: string; quantity: number; lineTotal: number }>;
 }
 
@@ -114,10 +123,66 @@ export const PosScreen: React.FC = () => {
   const [splitCashAmount, setSplitCashAmount] = useState('');
   const [showInlineNumpad, setShowInlineNumpad] = useState(false);
 
-  // Checkout state
+  // Checkout & Offline-First state
   const [processingSale, setProcessingSale] = useState(false);
   const [receipt, setReceipt] = useState<ReceiptData | null>(null);
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+  const [isOffline, setIsOffline] = useState(
+    Platform.OS === 'web' && typeof navigator !== 'undefined' ? !navigator.onLine : false,
+  );
+  const [offlineQueue, setOfflineQueue] = useState<QueuedOfflineSale[]>(() => loadOfflineSalesQueue());
+  const [syncingOffline, setSyncingOffline] = useState(false);
+
+  const syncOfflineQueue = async () => {
+    const pending = loadOfflineSalesQueue();
+    if (pending.length === 0 || syncingOffline) return;
+    setSyncingOffline(true);
+    let synced = 0;
+    try {
+      for (const item of pending) {
+        try {
+          await bffClient.request('/pos/sales', {
+            method: 'POST',
+            idempotencyKey: item.idempotencyKey,
+            body: item.body,
+          });
+          setOfflineQueue(removeOfflineSale(item.idempotencyKey));
+          synced++;
+        } catch (err) {
+          if (isLikelyNetworkError(err)) {
+            break; // Still offline; retry later
+          }
+          // Non-network error (e.g. session closed): keep in queue and surface message
+          setFeedback({ type: 'err', text: `Pendiente ${item.localReceiptNumber}: ${(err as Error).message}` });
+          break;
+        }
+      }
+      if (synced > 0) {
+        setFeedback({ type: 'ok', text: `${synced} venta(s) offline sincronizadas correctamente con el servidor.` });
+        await loadPosData();
+      }
+    } finally {
+      setSyncingOffline(false);
+    }
+  };
+
+  useEffect(() => {
+    if (Platform.OS !== 'web' || typeof window === 'undefined') return;
+    const onOnline = () => {
+      setIsOffline(false);
+      syncOfflineQueue();
+    };
+    const onOffline = () => setIsOffline(true);
+    window.addEventListener('online', onOnline);
+    window.addEventListener('offline', onOffline);
+    if (navigator.onLine && loadOfflineSalesQueue().length > 0) {
+      syncOfflineQueue();
+    }
+    return () => {
+      window.removeEventListener('online', onOnline);
+      window.removeEventListener('offline', onOffline);
+    };
+  }, []);
 
   const loadPosData = async () => {
     try {
@@ -385,23 +450,27 @@ export const PosScreen: React.FC = () => {
     if (!session || cart.length === 0) return;
     setProcessingSale(true);
     setFeedback(null);
+    const idempotencyKey = `sale-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+    const roundedTotal = Math.round(cartTotal);
+    const roundedTendered = Math.round(params.tenderedAmount);
+    const saleBody = {
+      cashSessionId: session.id,
+      items: cart.map((l) => ({ productId: l.product.id, quantity: l.quantity })),
+      payments: [
+        {
+          paymentMethodId: params.paymentMethodId,
+          amount: roundedTotal,
+          tenderedAmount: roundedTendered,
+          referenceCode: params.referenceCode,
+        },
+      ],
+    };
+
     try {
-      const idempotencyKey = `sale-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
       const res = await bffClient.request<{ sale: ReceiptData }>('/pos/sales', {
         method: 'POST',
         idempotencyKey,
-        body: {
-          cashSessionId: session.id,
-          items: cart.map((l) => ({ productId: l.product.id, quantity: l.quantity })),
-          payments: [
-            {
-              paymentMethodId: params.paymentMethodId,
-              amount: Math.round(cartTotal),
-              tenderedAmount: Math.round(params.tenderedAmount),
-              referenceCode: params.referenceCode,
-            },
-          ],
-        },
+        body: saleBody,
       });
       setCheckoutModalOpen(false);
       setMobileCartOpen(false);
@@ -411,8 +480,43 @@ export const PosScreen: React.FC = () => {
       setLastScanned(null);
       await loadPosData();
     } catch (e) {
-      setFeedback({ type: 'err', text: (e as Error).message });
-      setCheckoutModalOpen(false);
+      if (isLikelyNetworkError(e)) {
+        const localReceiptNumber = `OFF-${Date.now().toString().slice(-6)}`;
+        const updatedQueue = enqueueOfflineSale({
+          idempotencyKey,
+          localReceiptNumber,
+          createdAt: new Date().toISOString(),
+          body: saleBody,
+          totalAmount: roundedTotal,
+        });
+        setOfflineQueue(updatedQueue);
+        setIsOffline(true);
+        setCheckoutModalOpen(false);
+        setMobileCartOpen(false);
+        playPosBeep('success', prefs.soundEffects);
+        setReceipt({
+          receiptNumber: localReceiptNumber,
+          subtotalAmount: cartNet,
+          taxAmount: cartIva,
+          totalAmount: roundedTotal,
+          changeAmount: Math.max(0, roundedTendered - roundedTotal),
+          offlinePending: true,
+          items: cart.map((l) => ({
+            productName: l.product.name,
+            quantity: l.quantity,
+            lineTotal: Math.round(l.product.basePrice * l.quantity),
+          })),
+        });
+        setCart([]);
+        setLastScanned(null);
+        setFeedback({
+          type: 'ok',
+          text: `Venta ${localReceiptNumber} guardada en modo sin conexión. Se sincronizará automáticamente al volver Internet.`,
+        });
+      } else {
+        setFeedback({ type: 'err', text: (e as Error).message });
+        setCheckoutModalOpen(false);
+      }
     } finally {
       setProcessingSale(false);
     }
@@ -478,7 +582,35 @@ export const PosScreen: React.FC = () => {
               ) : null}
             </View>
 
-            {feedback ? (
+            {isOffline || offlineQueue.length > 0 ? (
+            <View
+              style={[
+                styles.banner,
+                { backgroundColor: colors.warningSoft, justifyContent: 'space-between', flexWrap: 'wrap' },
+              ]}
+            >
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flex: 1 }}>
+                <Ionicons name="cloud-offline-outline" size={16} color={colors.warning} />
+                <AppleText size={13} weight="600" color={colors.warning}>
+                  {isOffline
+                    ? `Sin conexión · Caja operativa en modo offline (${offlineQueue.length} pendiente(s))`
+                    : `${offlineQueue.length} venta(s) offline pendientes de sincronizar`}
+                </AppleText>
+              </View>
+              {offlineQueue.length > 0 ? (
+                <AppleButton
+                  label={syncingOffline ? 'Sincronizando...' : 'Sincronizar ahora'}
+                  icon="sync-outline"
+                  size="sm"
+                  variant="secondary"
+                  loading={syncingOffline}
+                  onPress={syncOfflineQueue}
+                />
+              ) : null}
+            </View>
+          ) : null}
+
+          {feedback ? (
               <AppleText size={13} color={feedback.type === 'err' ? colors.danger : colors.success}>
                 {feedback.text}
               </AppleText>
@@ -968,6 +1100,34 @@ export const PosScreen: React.FC = () => {
           contentContainerStyle={[styles.catalogScroll, !isDesktop ? { paddingBottom: 96 } : null]}
           showsVerticalScrollIndicator={false}
         >
+          {isOffline || offlineQueue.length > 0 ? (
+            <View
+              style={[
+                styles.banner,
+                { backgroundColor: colors.warningSoft, justifyContent: 'space-between', flexWrap: 'wrap' },
+              ]}
+            >
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flex: 1 }}>
+                <Ionicons name="cloud-offline-outline" size={16} color={colors.warning} />
+                <AppleText size={13} weight="600" color={colors.warning}>
+                  {isOffline
+                    ? `Sin conexión · Caja operativa en modo offline (${offlineQueue.length} pendiente(s))`
+                    : `${offlineQueue.length} venta(s) offline pendientes de sincronizar`}
+                </AppleText>
+              </View>
+              {offlineQueue.length > 0 ? (
+                <AppleButton
+                  label={syncingOffline ? 'Sincronizando...' : 'Sincronizar ahora'}
+                  icon="sync-outline"
+                  size="sm"
+                  variant="secondary"
+                  loading={syncingOffline}
+                  onPress={syncOfflineQueue}
+                />
+              ) : null}
+            </View>
+          ) : null}
+
           {feedback ? (
             <View
               style={[
@@ -1324,7 +1484,18 @@ export const PosScreen: React.FC = () => {
                 </View>
               ) : null}
             </View>
-            <AppleButton label="Siguiente Cliente" icon="arrow-forward-outline" size="lg" onPress={() => setReceipt(null)} />
+            <View style={{ gap: 8 }}>
+              <AppleButton
+                label="Imprimir Ticket (80mm)"
+                icon="print-outline"
+                variant="secondary"
+                size="lg"
+                onPress={() => {
+                  if (receipt) printThermalReceipt(receipt);
+                }}
+              />
+              <AppleButton label="Siguiente Cliente" icon="arrow-forward-outline" size="lg" onPress={() => setReceipt(null)} />
+            </View>
           </AppleCard>
         </View>
       </Modal>

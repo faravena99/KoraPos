@@ -2,6 +2,7 @@ import { Ionicons } from '@expo/vector-icons';
 import React, { useEffect, useMemo, useState } from 'react';
 import { Modal, Pressable, ScrollView, StyleSheet, View } from 'react-native';
 import { bffClient, formatCLP } from '../../shared/api/bffClient';
+import { printThermalZReport } from '../../shared/utils/thermalPrinter';
 import { useAppleTheme } from '../../shared/theme/ThemeProvider';
 import {
   AppleBadge,
@@ -512,7 +513,16 @@ export const ZReportModal: React.FC<{
             </View>
           </View>
 
-          <AppleButton label="Finalizar y Volver" size="lg" onPress={onClose} />
+          <View style={{ gap: 8 }}>
+            <AppleButton
+              label="Imprimir Reporte Z (80mm)"
+              icon="print-outline"
+              variant="secondary"
+              size="lg"
+              onPress={() => printThermalZReport(report)}
+            />
+            <AppleButton label="Finalizar y Volver" size="lg" onPress={onClose} />
+          </View>
         </AppleCard>
       </View>
     </Modal>
